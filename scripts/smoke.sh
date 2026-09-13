@@ -114,6 +114,39 @@ OP=$(MCP '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"exec_c
 check "mcp exec completes" "$(MCP "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"wait_operation\",\"arguments\":{\"operation_id\":\"$OP\",\"timeout_seconds\":10}}}" | jq "json.loads(d['result']['content'][0]['text'])['output'].strip()")" from-mcp
 check "mcp requires token" "$(curl -s -o /dev/null -w '%{http_code}' -H "$J" -d '{"jsonrpc":"2.0","id":4,"method":"tools/list"}' "$B/mcp")" 401
 
+# --- upstream SSH: throwaway sshd under this user (skipped when sshd is missing)
+if command -v sshd >/dev/null || [ -x /usr/sbin/sshd ]; then
+  SSHD=$(command -v sshd || echo /usr/sbin/sshd); SD=$PWD/$DIR/sshd; mkdir -p "$SD"
+  UPPORT=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
+  ssh-keygen -q -t ed25519 -N '' -f "$SD/hostkey"; cp "$DIR/key.pub" "$SD/authorized_keys"
+  printf 'Port %s\nListenAddress 127.0.0.1\nHostKey %s/hostkey\nPidFile %s/sshd.pid\nAuthorizedKeysFile %s/authorized_keys\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\nLogLevel ERROR\n' "$UPPORT" "$SD" "$SD" "$SD" > "$SD/sshd_config"
+  "$SSHD" -f "$SD/sshd_config"; sleep 0.5
+  trap 'kill $PID $(cat "$SD/sshd.pid" 2>/dev/null) 2>/dev/null || true' EXIT
+  python3 -c "import json,os;print(json.dumps({'name':'upstream','kind':'ssh','ssh':{'host':'127.0.0.1','port':$UPPORT,'user':os.environ.get('USER','test'),'auth_method':'key'},'credential':{'private_key':open('$DIR/key').read()},'save_credential':True}))" > "$DIR/conn.json"
+  CID=$(human -d @"$DIR/conn.json" "$B/api/connections" | jq "d['id']")
+  R=$(human -d '{"name":"up1"}' "$B/api/connections/$CID/sessions")
+  check "ssh connect asks to confirm host key" "$(echo "$R" | jq "(d.get('challenge') or {}).get('type')")" hostkey
+  ATT=$(echo "$R" | jq "d['challenge']['attempt_id']")
+  R=$(human -d '{"accept_hostkey":true}' "$B/api/connect-attempts/$ATT")
+  USID=$(echo "$R" | jq "(d.get('session') or {}).get('id','')")
+  check "ssh session running after accept" "$(echo "$R" | jq "(d.get('session') or {}).get('state')")" running
+  sleep 3
+  check "ssh session shell integration" "$(human "$B/api/sessions/$USID" | jq "d['integration']")" prompt
+  UTOK=$(human -d "{\"session_id\":\"$USID\",\"agent_name\":\"up-agent\",\"capabilities\":[\"observe\",\"exec\"],\"expires_in\":600}" "$B/api/grants" | jq "d['token']")
+  human -d '{"action":"release"}' "$B/api/sessions/$USID/control" >/dev/null
+  check "agent exec over upstream ssh" "$(SHELLGATE_URL=$B SHELLGATE_TOKEN=$UTOK $S exec 'echo $SSH_CONNECTION | cut -d" " -f4' 2>/dev/null)" "$UPPORT"
+  check "known host reopens without challenge" "$(human -d '{"name":"up2"}' "$B/api/connections/$CID/sessions" | jq "bool(d.get('session')) and not d.get('challenge')")" True
+  kill "$(cat "$SD/sshd.pid")"; rm -f "$SD/hostkey" "$SD/hostkey.pub"; ssh-keygen -q -t ed25519 -N '' -f "$SD/hostkey"; "$SSHD" -f "$SD/sshd_config"; sleep 0.5
+  R=$(human -d '{"name":"up3"}' "$B/api/connections/$CID/sessions")
+  check "changed host key is flagged" "$(echo "$R" | jq "(d.get('challenge') or {}).get('changed')")" True
+  ATT=$(echo "$R" | jq "d['challenge']['attempt_id']")
+  human -d '{"cancel":true}' "$B/api/connect-attempts/$ATT" >/dev/null || true
+  check "refused connect leaves session disconnected" "$(human "$B/api/sessions" | jq "[s['state'] for s in d if s['name']=='up3'][0]")" disconnected
+  human -d '{}' "$B/api/sessions/$USID/terminate" >/dev/null
+else
+  echo "skip upstream ssh checks: sshd not installed"
+fi
+
 # --- revoke, reconnect, terminate
 G1=$(human "$B/api/grants?session_id=$SID" | jq "[g['id'] for g in d if g['agent_name']=='smoke-agent'][0]")
 human -d '{}' "$B/api/grants/$G1/revoke" >/dev/null

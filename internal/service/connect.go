@@ -357,6 +357,7 @@ func (s *Service) startSSHAttempt(sess *session.Session, c model.Connection, pro
 		}
 		b, fp, err := term.DialSSH(ctx, opts)
 		if err != nil {
+			sess.Fail(err.Error())
 			s.Audit(model.AuditEvent{Type: "session.connect_fail", SessionID: sess.ID(), Agent: "human", Detail: map[string]any{"error": err.Error()}})
 			a.events <- attemptEvent{err: err}
 			return

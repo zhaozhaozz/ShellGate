@@ -414,6 +414,20 @@ func (s *Session) cancelQueueLocked(reason string) {
 	s.queue = nil
 }
 
+// Fail marks a session whose backend never came up (connect error) as
+// disconnected so the user can retry with other credentials or terminate it.
+func (s *Session) Fail(reason string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.backend != nil || s.state == model.SessionTerminated {
+		return
+	}
+	s.state = model.SessionDisconnected
+	s.lastErr = reason
+	s.ring.Write([]byte(fmt.Sprintf("\r\n\x1b[31m[ShellGate] 连接失败：%s\x1b[0m\r\n", reason)))
+	s.changed()
+}
+
 // Terminate ends the session for good.
 func (s *Session) Terminate() {
 	s.mu.Lock()

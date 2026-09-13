@@ -186,8 +186,10 @@ func (s *Service) OpOutput(sess *session.Session, opID string, strip bool) (OpOu
 	return OpOutputResult{Data: txt, Truncated: op.Truncated, State: op.State, ExitCode: op.ExitCode}, nil
 }
 
-// dropEcho removes the first line if it is the terminal's echo of the command.
+// dropEcho removes the first line if it is the terminal's echo of the command,
+// plus any leading blank lines (zsh emits one when it leaves the prompt line).
 func dropEcho(txt, command string) string {
+	txt = strings.TrimLeft(txt, "\r\n")
 	nl := strings.IndexAny(txt, "\r\n")
 	if nl < 0 {
 		if strings.Contains(txt, command) {
