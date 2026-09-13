@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# End-to-end smoke test: starts a throwaway ShellGate on free ports with data
+# under temp/smoke, drives a local bash session through the human API, the
+# agent CLI, the SSH ingress and MCP, and checks the design's behavioural
+# guarantees (approval binding, takeover, sensitive mode, revocation).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+DIR=temp/smoke; rm -rf "$DIR"; mkdir -p "$DIR/xdg"
+PORT=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
+SSHPORT=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
+B=http://127.0.0.1:$PORT
+J='Content-Type: application/json'
+CJ=$DIR/cj
+S=./bin/sgsh
+export XDG_CONFIG_HOME=$PWD/$DIR/xdg
+
+[ -x bin/shellgate ] && [ -x bin/sgsh ] || { echo "build first: make server"; exit 1; }
+SHELLGATE_LISTEN=127.0.0.1:$PORT SHELLGATE_SSH_LISTEN=127.0.0.1:$SSHPORT SHELLGATE_DATA_DIR=$DIR/data \
+SHELLGATE_PASSWORD=smokepass SHELLGATE_PUBLIC_URL=$B ./bin/shellgate serve >"$DIR/server.log" 2>&1 &
+PID=$!
+trap 'kill $PID 2>/dev/null || true' EXIT
+for _ in $(seq 1 50); do curl -sf "$B/api/health" >/dev/null && break; sleep 0.1; done
+
+pass=0; fail=0
+check() { if [ "$2" = "$3" ]; then pass=$((pass+1)); echo "ok   $1"; else fail=$((fail+1)); echo "FAIL $1: got '$2' want '$3'"; fi; }
+jq() { python3 -c "import json,sys;d=json.load(sys.stdin);print($1)"; }
+human() { curl -s -b "$CJ" -H "$J" "$@"; }
+pending() { human "$B/api/approvals" | jq "d[0]['id'] if d else ''"; }
+# bg FILE CMD...: run CMD in the background, record its exit code in FILE (set -e safe).
+bg() { local f=$1; shift; ( c=0; "$@" >/dev/null 2>&1 || c=$?; echo "$c" > "$f" ) & BG=$!; }
+
+# --- human login & session
+check "bad password rejected" "$(curl -s -c "$CJ" -H "$J" -d '{"password":"wrong"}' -o /dev/null -w '%{http_code}' "$B/api/login")" 401
+curl -s -c "$CJ" -H "$J" -d '{"password":"smokepass"}' -o /dev/null "$B/api/login"
+SID=$(human -d '{"name":"smoke","kind":"local","local":{"shell":"/bin/bash"}}' "$B/api/sessions" | jq "d['session']['id']")
+sleep 1.5
+check "bash integration detected" "$(human "$B/api/sessions/$SID" | jq "d['integration']")" prompt
+
+# --- grant & agent CLI
+TOK=$(human -d "{\"session_id\":\"$SID\",\"agent_name\":\"smoke-agent\",\"capabilities\":[\"observe\",\"exec\",\"interact\",\"assist\"],\"expires_in\":600}" "$B/api/grants" | jq "d['token']")
+$S connect "$B" "$TOK" >/dev/null
+check "agent blocked while human controls" "$($S exec 'true' >/dev/null 2>&1; echo $?)" 75
+human -d '{"action":"release"}' "$B/api/sessions/$SID/control" >/dev/null
+check "exec output" "$($S exec 'echo hello | tr a-z A-Z' 2>/dev/null)" HELLO
+check "exec exit code" "$($S exec 'exit_code=3; (exit $exit_code)' >/dev/null 2>&1; echo $?)" 3
+$S exec 'cd /tmp && export SMOKE=1' >/dev/null 2>&1
+check "shared cwd/env" "$($S exec 'pwd; echo $SMOKE' 2>/dev/null | tr '\n' ' ')" "/tmp 1 "
+check "suffix marker" "$($S exec --marker suffix 'echo sfx' 2>/dev/null)" sfx
+check "multi-line rejected" "$($S exec "$(printf 'a\nb')" >/dev/null 2>&1; echo $?)" 1
+
+# --- policy: deny, ask+deny, ask+approve once, temp approval
+check "deny rule" "$($S exec 'mkfs.ext4 /dev/sda' >/dev/null 2>&1; echo $?)" 126
+$S exec --wait 1 'rm -rf ./nothing' >/dev/null 2>&1 || true
+OP=$(pending); check "ask rule pending" "$(test -n "$OP" && echo yes)" yes
+human -d '{"reason":"no"}' "$B/api/ops/$OP/deny" >/dev/null
+check "agent sees denial" "$($S op "$OP" | jq "d['state']")" denied
+bg "$DIR/exit1" $S exec --wait 20 'sudo -n true'; sleep 1
+OP=$(pending); human -d '{"scope":"once"}' "$B/api/ops/$OP/approve" >/dev/null; wait "$BG" || true
+check "approve once runs command" "$(cat "$DIR/exit1")" 1
+bg "$DIR/exit1b" $S exec --wait 20 'sudo -n true'; sleep 1
+OP=$(pending); human -d '{"scope":"temp","duration":300}' "$B/api/ops/$OP/approve" >/dev/null; wait "$BG" || true
+check "temp approval creates rule" "$(human "$B/api/policy/rules" | jq "len([r for r in d if r['source']=='approval'])")" 1
+check "temp rule allows same command" "$($S exec 'sudo -n true' >/dev/null 2>&1; echo $?)" 1
+check "temp rule does not cover other command" "$($S exec --wait 1 'sudo -n id' >/dev/null 2>&1; echo $?)" 124
+human -d '{}' "$B/api/ops/$(pending)/cancel" >/dev/null
+
+# --- takeover cancels queued work and blocks input
+bg "$DIR/exit2" $S exec --wait 15 'sleep 3; echo slow'; sleep 0.5
+$S exec --wait 1 'echo queued' >/dev/null 2>&1 || true
+human -d '{"action":"take"}' "$B/api/sessions/$SID/control" >/dev/null
+check "queued op cancelled on takeover" "$(human "$B/api/sessions/$SID/ops" | jq "[o['state'] for o in d if o['command']=='echo queued'][0]")" cancelled
+wait "$BG" || true; check "running op still completes" "$(cat "$DIR/exit2")" 0
+check "agent input blocked" "$($S exec 'true' >/dev/null 2>&1; echo $?)" 75
+human -d '{"action":"release"}' "$B/api/sessions/$SID/control" >/dev/null
+
+# --- interactive mode
+check "input outside interactive rejected" "$($S input 'x' >/dev/null 2>&1; echo $?)" 1
+bg "$DIR/exit4" $S interact --duration 60 --reason test; sleep 1
+human -d '{"scope":"once"}' "$B/api/ops/$(pending)/approve" >/dev/null; wait "$BG" || true
+check "interactive mode entered" "$($S status | jq "d['mode']")" interactive
+$S input 'read -p "n? " N; echo got-$N\n' >/dev/null; sleep 0.3; $S input 'bob\n' >/dev/null; sleep 0.5
+check "raw input reaches shell" "$($S output 2>/dev/null | grep -c got-bob)" 1
+$S interact-end >/dev/null
+
+# --- sensitive mode
+bg "$DIR/exit3" $S assist --sensitive --timeout 30 'type the password'; sleep 1
+OP=$(pending)
+human -d '{"on":true}' "$B/api/sessions/$SID/sensitive" >/dev/null
+OFF=$(human "$B/api/sessions/$SID/output" | jq "d['offset']")
+human -d '{"data":"echo TOPSECRET-77\n"}' "$B/api/sessions/$SID/input" >/dev/null; sleep 0.5
+check "sensitive output not buffered" "$(human "$B/api/sessions/$SID/output" | jq "d['offset']")" "$OFF"
+check "agent blocked in sensitive mode" "$($S exec 'true' >/dev/null 2>&1; echo $?)" 75
+human -d '{"note":"done"}' "$B/api/ops/$OP/resolve" >/dev/null; wait "$BG" || true
+check "assist completes for agent" "$(cat "$DIR/exit3")" 0
+check "sensitive mode off after resolve" "$(human "$B/api/sessions/$SID" | jq "d['sensitive']")" False
+check "secret absent from audit" "$(python3 -c "import sqlite3;print(sqlite3.connect('$DIR/data/shellgate.db').execute(\"select count(*) from audit where detail like '%TOPSECRET%'\").fetchone()[0])")" 0
+check "secret absent from server log" "$(grep -c TOPSECRET "$DIR/server.log" || true)" 0
+human -d '{"action":"release"}' "$B/api/sessions/$SID/control" >/dev/null
+
+# --- SSH ingress with a registered key
+ssh-keygen -q -t ed25519 -N '' -f "$DIR/key" -C smoke
+python3 -c "import json;print(json.dumps({'session_id':'$SID','agent_name':'ssh-agent','capabilities':['observe','exec'],'expires_in':600,'ssh_public_key':open('$DIR/key.pub').read().strip()}))" > "$DIR/g2.json"
+human -d @"$DIR/g2.json" "$B/api/grants" >/dev/null
+SSH="ssh -i $DIR/key -o StrictHostKeyChecking=no -o UserKnownHostsFile=$DIR/kh -o IdentitiesOnly=yes -o LogLevel=ERROR -p $SSHPORT ssh-agent@127.0.0.1"
+check "ssh exec output" "$($SSH 'echo via-ssh' 2>/dev/null | tr -d '\r' | grep -o via-ssh)" via-ssh
+check "ssh exec denied" "$($SSH 'mkfs.ext4 /dev/sda' >/dev/null 2>&1; echo $?)" 126
+check "ssh wrong key rejected" "$(ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=$DIR/kh -o BatchMode=yes -o LogLevel=ERROR -p $SSHPORT x@127.0.0.1 true >/dev/null 2>&1; echo $?)" 255
+
+# --- MCP
+MCP() { curl -s -H "Authorization: Bearer $TOK" -H "$J" -H 'Accept: application/json, text/event-stream' -d "$1" "$B/mcp"; }
+check "mcp tools listed" "$(MCP '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | jq "len(d['result']['tools'])")" 11
+OP=$(MCP '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"exec_command","arguments":{"command":"echo from-mcp"}}}' | jq "json.loads(d['result']['content'][0]['text'])['id']")
+check "mcp exec completes" "$(MCP "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"wait_operation\",\"arguments\":{\"operation_id\":\"$OP\",\"timeout_seconds\":10}}}" | jq "json.loads(d['result']['content'][0]['text'])['output'].strip()")" from-mcp
+check "mcp requires token" "$(curl -s -o /dev/null -w '%{http_code}' -H "$J" -d '{"jsonrpc":"2.0","id":4,"method":"tools/list"}' "$B/mcp")" 401
+
+# --- revoke, reconnect, terminate
+G1=$(human "$B/api/grants?session_id=$SID" | jq "[g['id'] for g in d if g['agent_name']=='smoke-agent'][0]")
+human -d '{}' "$B/api/grants/$G1/revoke" >/dev/null
+check "revoked token rejected" "$($S me >/dev/null 2>&1; echo $?)" 77
+bg "$DIR/exit5" $SSH 'exit'; sleep 1          # exiting the shared shell needs approval
+check "exit needs approval" "$(test -n "$(pending)" && echo yes)" yes
+human -d '{}' "$B/api/ops/$(pending)/cancel" >/dev/null; wait "$BG" || true
+check "ssh exec cancelled -> 125" "$(cat "$DIR/exit5")" 125
+human -d '{"action":"take"}' "$B/api/sessions/$SID/control" >/dev/null
+human -d '{"data":"exit\n"}' "$B/api/sessions/$SID/input" >/dev/null; sleep 1
+check "shell exit -> disconnected" "$(human "$B/api/sessions/$SID" | jq "d['state']")" disconnected
+human -d '{}' "$B/api/sessions/$SID/reconnect" >/dev/null; sleep 1.5
+check "reconnect keeps shell choice" "$(human "$B/api/sessions/$SID" | jq "d['target']")" "bash @ localhost"
+check "terminate" "$(human -d '{}' "$B/api/sessions/$SID/terminate" | jq "d['state']")" terminated
+check "audit has events" "$(human "$B/api/audit?session_id=$SID&limit=5" | jq "len(d) > 0")" True
+
+echo; echo "passed=$pass failed=$fail"
+[ "$fail" -eq 0 ]

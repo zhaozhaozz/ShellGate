@@ -1,0 +1,79 @@
+import type { ReactNode } from "react";
+import type { Action, Capability, Controller, Mode, OpKind, OpState, SessionState } from "../types";
+
+export type Tone = "green" | "amber" | "red" | "grey" | "teal";
+
+export function Badge({ tone, children, title }: { tone?: Tone; children: ReactNode; title?: string }) {
+  return <span className={`badge ${tone ?? ""}`} title={title}>{children}</span>;
+}
+
+export function Empty({ title, children }: { title: string; children?: ReactNode }) {
+  return <div className="empty"><b>{title}</b>{children}</div>;
+}
+
+export function SessionStateBadge({ state }: { state: SessionState }) {
+  const m: Record<SessionState, { tone: Tone; label: string }> = {
+    starting: { tone: "amber", label: "启动中" },
+    running: { tone: "green", label: "运行中" },
+    disconnected: { tone: "red", label: "已断开" },
+    terminated: { tone: "grey", label: "已终止" },
+  };
+  const x = m[state] ?? { tone: "grey", label: state };
+  return <Badge tone={x.tone}>{x.label}</Badge>;
+}
+
+export function ControllerBadge({ controller, big }: { controller: Controller; big?: boolean }) {
+  const human = controller === "human";
+  return <span className={`ctl-badge ${human ? "human" : "agent"} ${big ? "big" : ""}`}>{human ? "人类控制" : "Agent 控制"}</span>;
+}
+
+export function ModeBadge({ mode }: { mode: Mode }) {
+  return mode === "interactive" ? <Badge tone="teal">交互模式</Badge> : <Badge tone="grey">命令模式</Badge>;
+}
+
+export function OpStateBadge({ state }: { state: OpState }) {
+  const m: Record<OpState, { tone: Tone; label: string }> = {
+    pending_approval: { tone: "amber", label: "待审批" },
+    queued: { tone: "amber", label: "排队中" },
+    running: { tone: "teal", label: "执行中" },
+    waiting_human: { tone: "amber", label: "等待人类" },
+    completed: { tone: "green", label: "完成" },
+    failed: { tone: "red", label: "失败" },
+    denied: { tone: "red", label: "已拒绝" },
+    cancelled: { tone: "grey", label: "已取消" },
+    unknown: { tone: "grey", label: "结果未知" },
+  };
+  const x = m[state] ?? { tone: "grey", label: state };
+  return <Badge tone={x.tone}>{x.label}</Badge>;
+}
+
+export function OpKindLabel({ kind }: { kind: OpKind }) {
+  const m: Record<OpKind, string> = { exec: "命令", interact: "请求交互", assist: "请求协助" };
+  return <span className="kind">{m[kind] ?? kind}</span>;
+}
+
+export function ActionBadge({ action }: { action: Action }) {
+  const m: Record<Action, { tone: Tone; label: string }> = {
+    allow: { tone: "green", label: "允许" },
+    deny: { tone: "red", label: "拒绝" },
+    ask: { tone: "amber", label: "需审批" },
+  };
+  const x = m[action] ?? { tone: "grey", label: action };
+  return <Badge tone={x.tone}>{x.label}</Badge>;
+}
+
+export const CAP_LABEL: Record<Capability, string> = { observe: "观察", exec: "提交命令", interact: "交互输入", assist: "请求协助" };
+export function CapChips({ caps }: { caps: Capability[] }) {
+  return <span className="chips">{caps.map((c) => <Badge key={c} tone="teal">{CAP_LABEL[c] ?? c}</Badge>)}</span>;
+}
+
+export function GrantStatusBadge({ status }: { status: string }) {
+  const map: Record<string, { tone: Tone; label: string }> = {
+    active: { tone: "green", label: "生效中" },
+    expired: { tone: "grey", label: "已过期" },
+    revoked: { tone: "red", label: "已撤销" },
+    session_ended: { tone: "grey", label: "会话已结束" },
+  };
+  const m = map[status] ?? { tone: "grey" as const, label: status };
+  return <Badge tone={m.tone}>{m.label}</Badge>;
+}

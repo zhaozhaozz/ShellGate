@@ -1,0 +1,169 @@
+// Wire types mirroring internal/model/model.go (JSON tags are the contract).
+
+export type SessionKind = "local" | "ssh";
+export type SessionState = "starting" | "running" | "disconnected" | "terminated";
+export type Controller = "human" | "agent";
+export type Mode = "command" | "interactive";
+export type OpKind = "exec" | "interact" | "assist";
+export type OpState =
+  | "pending_approval" | "queued" | "running" | "waiting_human"
+  | "completed" | "failed" | "denied" | "cancelled" | "unknown";
+export type Action = "allow" | "deny" | "ask";
+export type Capability = "observe" | "exec" | "interact" | "assist";
+export type Marker = "auto" | "suffix";
+
+export const ALL_CAPABILITIES: Capability[] = ["observe", "exec", "interact", "assist"];
+export const TERMINAL_OP_STATES: OpState[] = ["completed", "failed", "denied", "cancelled", "unknown"];
+
+export interface LocalConfig { shell: string; dir?: string; env?: Record<string, string> }
+export interface SSHConfig { host: string; port: number; user: string; auth_method: string; host_key?: string }
+
+export interface Connection {
+  id: string;
+  name: string;
+  kind: SessionKind;
+  local?: LocalConfig;
+  ssh?: SSHConfig;
+  has_credential: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Credential { password?: string; private_key?: string; passphrase?: string }
+
+export interface Session {
+  id: string;
+  name: string;
+  connection_id?: string;
+  connection_name?: string;
+  kind: SessionKind;
+  target: string;
+  state: SessionState;
+  error?: string;
+  controller: Controller;
+  mode: Mode;
+  interactive_until?: string;
+  sensitive: boolean;
+  busy: boolean;
+  running_op?: string;
+  queued_ops: number;
+  pending_approvals: number;
+  waiting_human: number;
+  integration: string;
+  cols: number;
+  rows: number;
+  viewers: number;
+  agent_viewers: number;
+  active_grants: number;
+  created_at: string;
+  ended_at?: string;
+}
+
+export interface Decision { action: Action; rule_id?: string; reason: string; source: string }
+
+export interface Op {
+  id: string;
+  session_id: string;
+  grant_id: string;
+  agent_name: string;
+  kind: OpKind;
+  command?: string;
+  message?: string;
+  duration?: number;
+  sensitive?: boolean;
+  marker?: Marker;
+  timeout?: number;
+  state: OpState;
+  decision?: Decision;
+  exit_code?: number;
+  error?: string;
+  output_len: number;
+  truncated: boolean;
+  created_at: string;
+  started_at?: string;
+  finished_at?: string;
+}
+
+export interface Grant {
+  id: string;
+  session_id: string;
+  agent_name: string;
+  capabilities: Capability[];
+  require_approval: boolean;
+  note?: string;
+  ssh_public_key?: string;
+  expires_at?: string;
+  created_at: string;
+  revoked_at?: string;
+  last_used_at?: string;
+  status: string;
+}
+
+// Response of POST /api/grants — the token is shown once.
+export interface GrantCreated {
+  grant: Grant;
+  token: string;
+  ticket: string;
+  mcp_config: Record<string, unknown>;
+  ssh_command: string;
+}
+
+export interface Rule {
+  id: string;
+  order: number;
+  enabled: boolean;
+  agent?: string;
+  session_id?: string;
+  kind?: OpKind | "";
+  pattern?: string;
+  action: Action;
+  reason: string;
+  expires_at?: string;
+  source: string;
+  created_at: string;
+}
+
+export interface Settings {
+  default_exec_action: Action;
+  default_interact_action: Action;
+  max_interactive_seconds: number;
+  audit_retention_days: number;
+  output_buffer_bytes: number;
+  op_output_max_bytes: number;
+}
+
+export interface AuditEvent {
+  id: number;
+  ts: string;
+  type: string;
+  session_id?: string;
+  agent?: string;
+  op_id?: string;
+  detail?: Record<string, unknown>;
+}
+
+export interface Meta { version: string; public_url: string; ssh_addr: string; ssh_host_fingerprint: string }
+
+// Connect flow (POST /api/connections/{id}/sessions, /api/connect-attempts/{id}, /api/sessions/{id}/reconnect).
+export interface HostKeyChallenge {
+  attempt_id: string;
+  type: "hostkey";
+  fingerprint: string;
+  key_type: string;
+  host: string;
+  changed: boolean;
+}
+export interface PromptChallenge {
+  attempt_id: string;
+  type: "prompt";
+  instruction?: string;
+  prompts: { text: string; echo: boolean }[];
+}
+export type Challenge = HostKeyChallenge | PromptChallenge;
+export interface ConnectResult { session?: Session; challenge?: Challenge; pending?: boolean; attempt_id?: string }
+
+export interface OutputChunk { data: string; offset: number; gap: boolean }
+export interface OpOutput { data: string; truncated: boolean }
+
+// SSE change event payload.
+export interface ChangeEvent { kind: "session" | "op" | "grant" | "rule" | "connection"; id?: string; session_id?: string }

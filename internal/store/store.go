@@ -1,0 +1,542 @@
+// Package store persists configuration, grants, policy rules, session history,
+// op history and the audit log in one SQLite database. Live terminal state
+// (buffers, control ownership) is deliberately not persisted: it belongs to
+// the session manager and dies with the process.
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite"
+
+	"github.com/self/shellgate/internal/model"
+)
+
+var ErrNotFound = errors.New("not found")
+
+type Store struct{ db *sql.DB }
+
+func Open(dataDir string) (*Store, error) {
+	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)", filepath.Join(dataDir, "shellgate.db"))
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	s := &Store{db: db}
+	if err := s.migrate(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) Close() error { return s.db.Close() }
+
+func (s *Store) migrate() error {
+	_, err := s.db.Exec(`
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS connections (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, config TEXT NOT NULL,
+  credential BLOB, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, connection_id TEXT, kind TEXT NOT NULL, target TEXT NOT NULL,
+  state TEXT NOT NULL, created_at TEXT NOT NULL, ended_at TEXT);
+CREATE TABLE IF NOT EXISTS grants (
+  id TEXT PRIMARY KEY, session_id TEXT NOT NULL, agent_name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE,
+  capabilities TEXT NOT NULL, require_approval INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '',
+  ssh_public_key TEXT NOT NULL DEFAULT '', expires_at TEXT, created_at TEXT NOT NULL, revoked_at TEXT, last_used_at TEXT);
+CREATE INDEX IF NOT EXISTS grants_session ON grants(session_id);
+CREATE TABLE IF NOT EXISTS rules (
+  id TEXT PRIMARY KEY, ord INTEGER NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, agent TEXT NOT NULL DEFAULT '',
+  session_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT '', pattern TEXT NOT NULL DEFAULT '',
+  action TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', expires_at TEXT, source TEXT NOT NULL DEFAULT 'policy',
+  created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS ops (
+  id TEXT PRIMARY KEY, session_id TEXT NOT NULL, grant_id TEXT NOT NULL, agent_name TEXT NOT NULL, kind TEXT NOT NULL,
+  command TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, decision TEXT,
+  exit_code INTEGER, error TEXT NOT NULL DEFAULT '', output_len INTEGER NOT NULL DEFAULT 0, truncated INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL, started_at TEXT, finished_at TEXT);
+CREATE INDEX IF NOT EXISTS ops_session ON ops(session_id, created_at);
+CREATE TABLE IF NOT EXISTS audit (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, type TEXT NOT NULL, session_id TEXT NOT NULL DEFAULT '',
+  agent TEXT NOT NULL DEFAULT '', op_id TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '{}');
+CREATE INDEX IF NOT EXISTS audit_ts ON audit(ts);
+CREATE INDEX IF NOT EXISTS audit_session ON audit(session_id, ts);
+`)
+	return err
+}
+
+// ---- helpers ----
+
+func ts(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
+
+func tsp(t *time.Time) any {
+	if t == nil {
+		return nil
+	}
+	return ts(*t)
+}
+
+func parseTS(s sql.NullString) *time.Time {
+	if !s.Valid || s.String == "" {
+		return nil
+	}
+	t, err := time.Parse(time.RFC3339Nano, s.String)
+	if err != nil {
+		return nil
+	}
+	return &t
+}
+
+func mustTS(s string) time.Time {
+	t, _ := time.Parse(time.RFC3339Nano, s)
+	return t
+}
+
+// ---- settings ----
+
+func (s *Store) GetSetting(key string) (string, bool) {
+	var v string
+	err := s.db.QueryRow(`SELECT value FROM settings WHERE key=?`, key).Scan(&v)
+	return v, err == nil
+}
+
+func (s *Store) SetSetting(key, value string) error {
+	_, err := s.db.Exec(`INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
+	return err
+}
+
+func (s *Store) LoadSettings() (model.Settings, error) {
+	st := model.DefaultSettings()
+	if v, ok := s.GetSetting("settings"); ok {
+		if err := json.Unmarshal([]byte(v), &st); err != nil {
+			return st, err
+		}
+	}
+	return st, nil
+}
+
+func (s *Store) SaveSettings(st model.Settings) error {
+	b, _ := json.Marshal(st)
+	return s.SetSetting("settings", string(b))
+}
+
+// ---- connections ----
+
+type connConfig struct {
+	Local *model.LocalConfig `json:"local,omitempty"`
+	SSH   *model.SSHConfig   `json:"ssh,omitempty"`
+}
+
+func (s *Store) ListConnections() ([]model.Connection, error) {
+	rows, err := s.db.Query(`SELECT id,name,kind,config,credential IS NOT NULL,created_at,updated_at FROM connections ORDER BY name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.Connection
+	for rows.Next() {
+		c, err := scanConn(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+type scanner interface{ Scan(...any) error }
+
+func scanConn(r scanner) (model.Connection, error) {
+	var c model.Connection
+	var cfg, created, updated string
+	var hasCred bool
+	if err := r.Scan(&c.ID, &c.Name, &c.Kind, &cfg, &hasCred, &created, &updated); err != nil {
+		return c, err
+	}
+	var cc connConfig
+	_ = json.Unmarshal([]byte(cfg), &cc)
+	c.Local, c.SSH = cc.Local, cc.SSH
+	c.HasCredential = hasCred
+	c.CreatedAt, c.UpdatedAt = mustTS(created), mustTS(updated)
+	return c, nil
+}
+
+func (s *Store) GetConnection(id string) (model.Connection, error) {
+	row := s.db.QueryRow(`SELECT id,name,kind,config,credential IS NOT NULL,created_at,updated_at FROM connections WHERE id=?`, id)
+	c, err := scanConn(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return c, ErrNotFound
+	}
+	return c, err
+}
+
+// PutConnection inserts or updates. credential: nil = keep existing, empty slice = clear, else replace.
+func (s *Store) PutConnection(c model.Connection, credential []byte) error {
+	cfg, _ := json.Marshal(connConfig{Local: c.Local, SSH: c.SSH})
+	now := ts(time.Now())
+	_, err := s.db.Exec(`INSERT INTO connections(id,name,kind,config,credential,created_at,updated_at) VALUES(?,?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET name=excluded.name, kind=excluded.kind, config=excluded.config, updated_at=excluded.updated_at`,
+		c.ID, c.Name, c.Kind, string(cfg), nilIfEmpty(credential), ts(c.CreatedAt), now)
+	if err != nil {
+		return err
+	}
+	if credential != nil {
+		_, err = s.db.Exec(`UPDATE connections SET credential=? WHERE id=?`, nilIfEmpty(credential), c.ID)
+	}
+	return err
+}
+
+func nilIfEmpty(b []byte) any {
+	if len(b) == 0 {
+		return nil
+	}
+	return b
+}
+
+func (s *Store) GetCredential(id string) ([]byte, error) {
+	var b []byte
+	err := s.db.QueryRow(`SELECT credential FROM connections WHERE id=?`, id).Scan(&b)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return b, err
+}
+
+func (s *Store) DeleteConnection(id string) error {
+	_, err := s.db.Exec(`DELETE FROM connections WHERE id=?`, id)
+	return err
+}
+
+// ---- sessions (history only) ----
+
+func (s *Store) PutSession(sess model.Session) error {
+	_, err := s.db.Exec(`INSERT INTO sessions(id,name,connection_id,kind,target,state,created_at,ended_at) VALUES(?,?,?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET name=excluded.name, state=excluded.state, target=excluded.target, ended_at=excluded.ended_at`,
+		sess.ID, sess.Name, sess.ConnectionID, sess.Kind, sess.Target, sess.State, ts(sess.CreatedAt), tsp(sess.EndedAt))
+	return err
+}
+
+func (s *Store) ListSessions() ([]model.Session, error) {
+	rows, err := s.db.Query(`SELECT id,name,connection_id,kind,target,state,created_at,ended_at FROM sessions ORDER BY created_at DESC LIMIT 500`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.Session
+	for rows.Next() {
+		var x model.Session
+		var conn sql.NullString
+		var created string
+		var ended sql.NullString
+		if err := rows.Scan(&x.ID, &x.Name, &conn, &x.Kind, &x.Target, &x.State, &created, &ended); err != nil {
+			return nil, err
+		}
+		x.ConnectionID = conn.String
+		x.CreatedAt = mustTS(created)
+		x.EndedAt = parseTS(ended)
+		out = append(out, x)
+	}
+	return out, rows.Err()
+}
+
+// MarkAllSessionsEnded closes leftover records from a previous process.
+func (s *Store) MarkAllSessionsEnded() error {
+	_, err := s.db.Exec(`UPDATE sessions SET state='terminated', ended_at=COALESCE(ended_at, ?) WHERE state IN ('starting','running','disconnected')`, ts(time.Now()))
+	return err
+}
+
+// ---- grants ----
+
+const grantCols = `id,session_id,agent_name,token_hash,capabilities,require_approval,note,ssh_public_key,expires_at,created_at,revoked_at,last_used_at`
+
+func scanGrant(r scanner) (model.Grant, string, error) {
+	var g model.Grant
+	var caps, created, hash string
+	var expires, revoked, used sql.NullString
+	if err := r.Scan(&g.ID, &g.SessionID, &g.AgentName, &hash, &caps, &g.RequireApproval, &g.Note, &g.SSHPublicKey, &expires, &created, &revoked, &used); err != nil {
+		return g, "", err
+	}
+	_ = json.Unmarshal([]byte(caps), &g.Capabilities)
+	g.ExpiresAt, g.RevokedAt, g.LastUsedAt = parseTS(expires), parseTS(revoked), parseTS(used)
+	g.CreatedAt = mustTS(created)
+	return g, hash, nil
+}
+
+func (s *Store) CreateGrant(g model.Grant, tokenHash string) error {
+	caps, _ := json.Marshal(g.Capabilities)
+	_, err := s.db.Exec(`INSERT INTO grants(`+grantCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+		g.ID, g.SessionID, g.AgentName, tokenHash, string(caps), g.RequireApproval, g.Note, g.SSHPublicKey, tsp(g.ExpiresAt), ts(g.CreatedAt), tsp(g.RevokedAt), tsp(g.LastUsedAt))
+	return err
+}
+
+func (s *Store) GetGrant(id string) (model.Grant, error) {
+	g, _, err := scanGrant(s.db.QueryRow(`SELECT `+grantCols+` FROM grants WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return g, ErrNotFound
+	}
+	return g, err
+}
+
+func (s *Store) GetGrantByTokenHash(hash string) (model.Grant, error) {
+	g, _, err := scanGrant(s.db.QueryRow(`SELECT `+grantCols+` FROM grants WHERE token_hash=?`, hash))
+	if errors.Is(err, sql.ErrNoRows) {
+		return g, ErrNotFound
+	}
+	return g, err
+}
+
+func (s *Store) ListGrants(sessionID string) ([]model.Grant, error) {
+	q := `SELECT ` + grantCols + ` FROM grants`
+	var args []any
+	if sessionID != "" {
+		q += ` WHERE session_id=?`
+		args = append(args, sessionID)
+	}
+	q += ` ORDER BY created_at DESC`
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.Grant
+	for rows.Next() {
+		g, _, err := scanGrant(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) RevokeGrant(id string, at time.Time) error {
+	_, err := s.db.Exec(`UPDATE grants SET revoked_at=? WHERE id=? AND revoked_at IS NULL`, ts(at), id)
+	return err
+}
+
+func (s *Store) TouchGrant(id string, at time.Time) {
+	_, _ = s.db.Exec(`UPDATE grants SET last_used_at=? WHERE id=?`, ts(at), id)
+}
+
+func (s *Store) DeleteGrant(id string) error {
+	_, err := s.db.Exec(`DELETE FROM grants WHERE id=?`, id)
+	return err
+}
+
+// ---- rules ----
+
+const ruleCols = `id,ord,enabled,agent,session_id,kind,pattern,action,reason,expires_at,source,created_at`
+
+func scanRule(r scanner) (model.Rule, error) {
+	var x model.Rule
+	var expires sql.NullString
+	var created string
+	if err := r.Scan(&x.ID, &x.Order, &x.Enabled, &x.Agent, &x.SessionID, &x.Kind, &x.Pattern, &x.Action, &x.Reason, &expires, &x.Source, &created); err != nil {
+		return x, err
+	}
+	x.ExpiresAt = parseTS(expires)
+	x.CreatedAt = mustTS(created)
+	return x, nil
+}
+
+func (s *Store) ListRules() ([]model.Rule, error) {
+	rows, err := s.db.Query(`SELECT ` + ruleCols + ` FROM rules ORDER BY ord, created_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.Rule
+	for rows.Next() {
+		x, err := scanRule(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, x)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetRule(id string) (model.Rule, error) {
+	x, err := scanRule(s.db.QueryRow(`SELECT `+ruleCols+` FROM rules WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return x, ErrNotFound
+	}
+	return x, err
+}
+
+func (s *Store) PutRule(x model.Rule) error {
+	_, err := s.db.Exec(`INSERT INTO rules(`+ruleCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET ord=excluded.ord, enabled=excluded.enabled, agent=excluded.agent, session_id=excluded.session_id,
+		kind=excluded.kind, pattern=excluded.pattern, action=excluded.action, reason=excluded.reason, expires_at=excluded.expires_at, source=excluded.source`,
+		x.ID, x.Order, x.Enabled, x.Agent, x.SessionID, x.Kind, x.Pattern, x.Action, x.Reason, tsp(x.ExpiresAt), x.Source, ts(x.CreatedAt))
+	return err
+}
+
+func (s *Store) DeleteRule(id string) error {
+	_, err := s.db.Exec(`DELETE FROM rules WHERE id=?`, id)
+	return err
+}
+
+func (s *Store) CountRules() (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM rules`).Scan(&n)
+	return n, err
+}
+
+// PurgeExpiredRules removes approval-sourced rules that expired more than a day ago.
+func (s *Store) PurgeExpiredRules() {
+	_, _ = s.db.Exec(`DELETE FROM rules WHERE source='approval' AND expires_at IS NOT NULL AND expires_at < ?`, ts(time.Now().Add(-24*time.Hour)))
+}
+
+// ---- ops (history without output) ----
+
+func (s *Store) PutOp(o model.Op) error {
+	var dec any
+	if o.Decision != nil {
+		b, _ := json.Marshal(o.Decision)
+		dec = string(b)
+	}
+	var exit any
+	if o.ExitCode != nil {
+		exit = *o.ExitCode
+	}
+	_, err := s.db.Exec(`INSERT INTO ops(id,session_id,grant_id,agent_name,kind,command,message,state,decision,exit_code,error,output_len,truncated,created_at,started_at,finished_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET state=excluded.state, decision=excluded.decision, exit_code=excluded.exit_code, error=excluded.error,
+		output_len=excluded.output_len, truncated=excluded.truncated, started_at=excluded.started_at, finished_at=excluded.finished_at`,
+		o.ID, o.SessionID, o.GrantID, o.AgentName, o.Kind, o.Command, o.Message, o.State, dec, exit, o.Error, o.OutputLen, o.Truncated,
+		ts(o.CreatedAt), tsp(o.StartedAt), tsp(o.FinishedAt))
+	return err
+}
+
+func (s *Store) ListOps(sessionID string, limit int) ([]model.Op, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := s.db.Query(`SELECT id,session_id,grant_id,agent_name,kind,command,message,state,decision,exit_code,error,output_len,truncated,created_at,started_at,finished_at
+		FROM ops WHERE session_id=? ORDER BY created_at DESC LIMIT ?`, sessionID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.Op
+	for rows.Next() {
+		var o model.Op
+		var dec sql.NullString
+		var exit sql.NullInt64
+		var created string
+		var started, finished sql.NullString
+		if err := rows.Scan(&o.ID, &o.SessionID, &o.GrantID, &o.AgentName, &o.Kind, &o.Command, &o.Message, &o.State, &dec, &exit, &o.Error, &o.OutputLen, &o.Truncated, &created, &started, &finished); err != nil {
+			return nil, err
+		}
+		if dec.Valid {
+			var d model.Decision
+			if json.Unmarshal([]byte(dec.String), &d) == nil {
+				o.Decision = &d
+			}
+		}
+		if exit.Valid {
+			v := int(exit.Int64)
+			o.ExitCode = &v
+		}
+		o.CreatedAt = mustTS(created)
+		o.StartedAt, o.FinishedAt = parseTS(started), parseTS(finished)
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+// ---- audit ----
+
+func (s *Store) AppendAudit(e model.AuditEvent) error {
+	d, _ := json.Marshal(e.Detail)
+	if e.Detail == nil {
+		d = []byte("{}")
+	}
+	_, err := s.db.Exec(`INSERT INTO audit(ts,type,session_id,agent,op_id,detail) VALUES(?,?,?,?,?,?)`, ts(e.TS), e.Type, e.SessionID, e.Agent, e.OpID, string(d))
+	return err
+}
+
+type AuditFilter struct {
+	SessionID string
+	Agent     string
+	Type      string
+	Since     *time.Time
+	Until     *time.Time
+	BeforeID  int64
+	Limit     int
+}
+
+func (s *Store) ListAudit(ctx context.Context, f AuditFilter) ([]model.AuditEvent, error) {
+	var where []string
+	var args []any
+	if f.SessionID != "" {
+		where = append(where, "session_id=?")
+		args = append(args, f.SessionID)
+	}
+	if f.Agent != "" {
+		where = append(where, "agent LIKE ?")
+		args = append(args, "%"+f.Agent+"%")
+	}
+	if f.Type != "" {
+		where = append(where, "type LIKE ?")
+		args = append(args, f.Type+"%")
+	}
+	if f.Since != nil {
+		where = append(where, "ts>=?")
+		args = append(args, ts(*f.Since))
+	}
+	if f.Until != nil {
+		where = append(where, "ts<=?")
+		args = append(args, ts(*f.Until))
+	}
+	if f.BeforeID > 0 {
+		where = append(where, "id<?")
+		args = append(args, f.BeforeID)
+	}
+	q := `SELECT id,ts,type,session_id,agent,op_id,detail FROM audit`
+	if len(where) > 0 {
+		q += " WHERE " + strings.Join(where, " AND ")
+	}
+	limit := f.Limit
+	if limit <= 0 || limit > 1000 {
+		limit = 200
+	}
+	q += " ORDER BY id DESC LIMIT ?"
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.AuditEvent
+	for rows.Next() {
+		var e model.AuditEvent
+		var t, d string
+		if err := rows.Scan(&e.ID, &t, &e.Type, &e.SessionID, &e.Agent, &e.OpID, &d); err != nil {
+			return nil, err
+		}
+		e.TS = mustTS(t)
+		_ = json.Unmarshal([]byte(d), &e.Detail)
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) PurgeAudit(olderThan time.Time) (int64, error) {
+	res, err := s.db.Exec(`DELETE FROM audit WHERE ts < ?`, ts(olderThan))
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}

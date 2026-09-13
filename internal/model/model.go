@@ -1,0 +1,265 @@
+// Package model holds the domain types shared by the store, the session
+// manager, the service layer and every client-facing adapter (REST, WebSocket,
+// SSH ingress, MCP). JSON tags define the wire format documented in docs/api.md.
+package model
+
+import "time"
+
+type SessionKind string
+
+const (
+	KindLocal SessionKind = "local"
+	KindSSH   SessionKind = "ssh"
+)
+
+type SessionState string
+
+const (
+	SessionStarting     SessionState = "starting"
+	SessionRunning      SessionState = "running"
+	SessionDisconnected SessionState = "disconnected" // shell exited or upstream SSH dropped; can be reconnected by the human
+	SessionTerminated   SessionState = "terminated"   // explicitly ended; final
+)
+
+// Controller says who currently owns terminal input. Output is always shared.
+type Controller string
+
+const (
+	ControlHuman Controller = "human"
+	ControlAgent Controller = "agent"
+)
+
+// Mode is the agent operating mode (section 三 of the design).
+type Mode string
+
+const (
+	ModeCommand     Mode = "command"     // agent submits whole commands, each one is reviewed
+	ModeInteractive Mode = "interactive" // agent holds bounded raw input rights; entry is reviewed, keystrokes are not
+)
+
+type OpKind string
+
+const (
+	OpExec     OpKind = "exec"     // run a command in command mode
+	OpInteract OpKind = "interact" // request to enter interactive mode
+	OpAssist   OpKind = "assist"   // ask the human to handle something (password, MFA, choice)
+)
+
+type OpState string
+
+const (
+	OpPendingApproval OpState = "pending_approval"
+	OpQueued          OpState = "queued"
+	OpRunning         OpState = "running"
+	OpWaitingHuman    OpState = "waiting_human"
+	OpCompleted       OpState = "completed"
+	OpFailed          OpState = "failed"
+	OpDenied          OpState = "denied"
+	OpCancelled       OpState = "cancelled"
+	OpUnknown         OpState = "unknown" // result could not be confirmed (timeout, disconnect)
+)
+
+// Terminal reports whether an op state is final.
+func (s OpState) Terminal() bool {
+	switch s {
+	case OpCompleted, OpFailed, OpDenied, OpCancelled, OpUnknown:
+		return true
+	}
+	return false
+}
+
+type Action string
+
+const (
+	ActionAllow Action = "allow"
+	ActionDeny  Action = "deny"
+	ActionAsk   Action = "ask"
+)
+
+type Capability string
+
+const (
+	CapObserve  Capability = "observe"  // read output and state
+	CapExec     Capability = "exec"     // submit commands in command mode, interrupt
+	CapInteract Capability = "interact" // request interactive mode and send raw input while in it
+	CapAssist   Capability = "assist"   // request human assistance / sensitive mode
+)
+
+var AllCapabilities = []Capability{CapObserve, CapExec, CapInteract, CapAssist}
+
+// Marker selects how command completion is detected for one exec op.
+type Marker string
+
+const (
+	MarkerAuto   Marker = "auto"   // use shell integration if the session has it, otherwise a suffix
+	MarkerSuffix Marker = "suffix" // always append a printf marker; works inside nested shells (sudo -s, ssh, docker exec)
+)
+
+// Connection is a saved connection configuration. Credentials are stored
+// encrypted and never leave the server; clients only see HasCredential.
+type Connection struct {
+	ID            string       `json:"id"`
+	Name          string       `json:"name"`
+	Kind          SessionKind  `json:"kind"`
+	Local         *LocalConfig `json:"local,omitempty"`
+	SSH           *SSHConfig   `json:"ssh,omitempty"`
+	HasCredential bool         `json:"has_credential"`
+	CreatedAt     time.Time    `json:"created_at"`
+	UpdatedAt     time.Time    `json:"updated_at"`
+}
+
+type LocalConfig struct {
+	Shell string            `json:"shell"`         // e.g. /bin/bash; empty = $SHELL or /bin/sh
+	Dir   string            `json:"dir,omitempty"` // initial working directory
+	Env   map[string]string `json:"env,omitempty"`
+}
+
+type SSHConfig struct {
+	Host       string `json:"host"`
+	Port       int    `json:"port"`
+	User       string `json:"user"`
+	AuthMethod string `json:"auth_method"`        // "password" | "key"
+	HostKey    string `json:"host_key,omitempty"` // accepted host key fingerprint (SHA256:...); empty until first confirm
+}
+
+// Credential is the secret half of a connection. Stored AES-GCM encrypted.
+type Credential struct {
+	Password   string `json:"password,omitempty"`
+	PrivateKey string `json:"private_key,omitempty"` // PEM
+	Passphrase string `json:"passphrase,omitempty"`
+}
+
+// Session is the client view of a live (or historical) terminal session.
+type Session struct {
+	ID               string       `json:"id"`
+	Name             string       `json:"name"`
+	ConnectionID     string       `json:"connection_id,omitempty"`
+	ConnectionName   string       `json:"connection_name,omitempty"`
+	Kind             SessionKind  `json:"kind"`
+	Target           string       `json:"target"` // "bash @ localhost" or "user@host:port"
+	State            SessionState `json:"state"`
+	Error            string       `json:"error,omitempty"` // last disconnect reason
+	Controller       Controller   `json:"controller"`
+	Mode             Mode         `json:"mode"`
+	InteractiveUntil *time.Time   `json:"interactive_until,omitempty"`
+	Sensitive        bool         `json:"sensitive"`
+	Busy             bool         `json:"busy"`                 // a foreground command is running (no prompt yet)
+	RunningOp        string       `json:"running_op,omitempty"` // op currently executing
+	QueuedOps        int          `json:"queued_ops"`
+	PendingApprovals int          `json:"pending_approvals"`
+	WaitingHuman     int          `json:"waiting_human"` // assist requests awaiting the human
+	Integration      string       `json:"integration"`   // "pending" | "prompt" | "suffix"
+	Cols             int          `json:"cols"`
+	Rows             int          `json:"rows"`
+	Viewers          int          `json:"viewers"` // connected human terminals
+	AgentViewers     int          `json:"agent_viewers"`
+	ActiveGrants     int          `json:"active_grants"`
+	CreatedAt        time.Time    `json:"created_at"`
+	EndedAt          *time.Time   `json:"ended_at,omitempty"`
+}
+
+type Decision struct {
+	Action Action `json:"action"`
+	RuleID string `json:"rule_id,omitempty"`
+	Reason string `json:"reason"`
+	Source string `json:"source"` // "rule" | "default" | "grant" | "approval"
+}
+
+// Op is one agent operation. Its command/message is immutable after creation;
+// an approval binds to this exact record.
+type Op struct {
+	ID         string     `json:"id"`
+	SessionID  string     `json:"session_id"`
+	GrantID    string     `json:"grant_id"`
+	AgentName  string     `json:"agent_name"`
+	Kind       OpKind     `json:"kind"`
+	Command    string     `json:"command,omitempty"`   // exec
+	Message    string     `json:"message,omitempty"`   // interact reason / assist message
+	Duration   int        `json:"duration,omitempty"`  // interact: requested seconds
+	Sensitive  bool       `json:"sensitive,omitempty"` // assist: asks the human to enter sensitive mode
+	Marker     Marker     `json:"marker,omitempty"`
+	Timeout    int        `json:"timeout,omitempty"` // exec: seconds before the result is reported unknown (0 = none)
+	State      OpState    `json:"state"`
+	Decision   *Decision  `json:"decision,omitempty"`
+	ExitCode   *int       `json:"exit_code,omitempty"`
+	Error      string     `json:"error,omitempty"`
+	OutputLen  int        `json:"output_len"`
+	Truncated  bool       `json:"truncated"`
+	CreatedAt  time.Time  `json:"created_at"`
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+}
+
+// Grant shares one session with one agent. The token is returned once at
+// creation and stored hashed.
+type Grant struct {
+	ID              string       `json:"id"`
+	SessionID       string       `json:"session_id"`
+	AgentName       string       `json:"agent_name"`
+	Capabilities    []Capability `json:"capabilities"`
+	RequireApproval bool         `json:"require_approval"` // every exec/interact goes to the human unless a deny rule matches
+	Note            string       `json:"note,omitempty"`
+	SSHPublicKey    string       `json:"ssh_public_key,omitempty"` // optional: authenticate the agent's SSH client by key instead of token
+	ExpiresAt       *time.Time   `json:"expires_at,omitempty"`
+	CreatedAt       time.Time    `json:"created_at"`
+	RevokedAt       *time.Time   `json:"revoked_at,omitempty"`
+	LastUsedAt      *time.Time   `json:"last_used_at,omitempty"`
+	Status          string       `json:"status"` // computed: active | expired | revoked | session_ended
+}
+
+func (g *Grant) Has(c Capability) bool {
+	for _, x := range g.Capabilities {
+		if x == c {
+			return true
+		}
+	}
+	return false
+}
+
+// Rule is one entry of the ordered policy chain. Empty Agent/SessionID/Kind
+// mean "any". Pattern is an RE2 regexp matched against the command (exec) or
+// the reason (interact); empty matches everything.
+type Rule struct {
+	ID        string     `json:"id"`
+	Order     int        `json:"order"`
+	Enabled   bool       `json:"enabled"`
+	Agent     string     `json:"agent,omitempty"`
+	SessionID string     `json:"session_id,omitempty"`
+	Kind      OpKind     `json:"kind,omitempty"`
+	Pattern   string     `json:"pattern,omitempty"`
+	Action    Action     `json:"action"`
+	Reason    string     `json:"reason"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	Source    string     `json:"source"` // "policy" (managed by the user) | "approval" (temporary, created from an approval)
+	CreatedAt time.Time  `json:"created_at"`
+}
+
+type Settings struct {
+	DefaultExecAction     Action `json:"default_exec_action"`     // when no rule matches an exec op
+	DefaultInteractAction Action `json:"default_interact_action"` // when no rule matches an interact request
+	MaxInteractiveSeconds int    `json:"max_interactive_seconds"`
+	AuditRetentionDays    int    `json:"audit_retention_days"`
+	OutputBufferBytes     int    `json:"output_buffer_bytes"` // scrollback shared with rejoining clients
+	OpOutputMaxBytes      int    `json:"op_output_max_bytes"` // per-op capture cap
+}
+
+func DefaultSettings() Settings {
+	return Settings{
+		DefaultExecAction:     ActionAllow,
+		DefaultInteractAction: ActionAsk,
+		MaxInteractiveSeconds: 3600,
+		AuditRetentionDays:    90,
+		OutputBufferBytes:     1 << 20,
+		OpOutputMaxBytes:      256 << 10,
+	}
+}
+
+type AuditEvent struct {
+	ID        int64          `json:"id"`
+	TS        time.Time      `json:"ts"`
+	Type      string         `json:"type"`
+	SessionID string         `json:"session_id,omitempty"`
+	Agent     string         `json:"agent,omitempty"` // "human" or "<grant_id>/<agent_name>"
+	OpID      string         `json:"op_id,omitempty"`
+	Detail    map[string]any `json:"detail,omitempty"`
+}

@@ -1,0 +1,99 @@
+# ShellGate
+
+ShellGate is a shared shell service for humans and AI agents. A user opens a local or SSH terminal session in the browser, then shares that one session with an agent under an explicit, revocable grant. The agent operates it like a shell (CLI, standard SSH, or MCP) while the user watches the same terminal live, approves risky commands, takes over the keyboard for passwords or MFA, and hands control back.
+
+ShellGate does not run a model and does not plan tasks. It manages **terminal sessions and who may type into them**.
+
+```text
+browser (xterm)  ──┐                                   ┌── local PTY (bash/zsh/sh)
+sgsh CLI  ─────────┼─► REST/WS ─► service ─► session ──┤
+ssh client ────────┼─► SSH ingress ─┘  │       │       └── upstream SSH (password / key / MFA in the UI)
+MCP client ────────┘                   │  policy engine (allow / ask / deny)
+                                       └─ SQLite: connections (encrypted creds), grants, rules, op history, audit
+```
+
+## What it guarantees (and what it does not)
+
+- **One real session.** Human and agent share the same shell process: working directory, environment, foreground program, scrollback.
+- **Single input owner, human first.** Input belongs to either the human or the agent. The human can take over at any moment; taking over cancels the agent's queued and pending commands and rejects new input until control is released.
+- **Two agent modes with different review semantics.** In *command mode* every submitted command is checked by the rule chain (`allow` / `ask` / `deny`) and runs only after approval. In *interactive mode* the agent gets raw keystrokes for a bounded time; the *entry* is reviewed, individual keystrokes are not, and the UI says so.
+- **Credentials stay in the server.** SSH passwords, private keys, passphrases and MFA prompts are entered in the browser. Agents receive a session token, never the upstream credential, and cannot open other targets.
+- **Sensitive mode.** The human (or the agent, subject to confirmation) can enter sensitive mode: agent input is blocked, and terminal output is forwarded only to the human's browser; it is not stored in the scrollback, op output, audit log or server log. The agent only learns "done".
+- **Same rules on every interface.** CLI, SSH ingress and MCP all call the same service layer; there is no path around policy or control ownership.
+- **Approvals bind to the request.** An approval executes exactly the recorded command in the recorded session. "Approve temporarily" adds a time-limited allow rule for that exact command text, agent and session, distinct from editing policy.
+- **Honest execution states.** `pending_approval`, `queued`, `running`, `waiting_human`, `completed`, `failed`, `denied`, `cancelled`, `unknown`. Disconnects and timeouts report `unknown`; nothing is retried automatically.
+
+Not a sandbox: command review limits what an agent can *submit*; the agent still has whatever the shell account can do. Sensitive mode controls ShellGate's own forwarding and recording, not what a remote program might capture.
+
+## Running
+
+```bash
+make web server            # build the UI (Node 22) and the binaries bin/shellgate, bin/sgsh
+./bin/shellgate            # http://localhost:8080, agent SSH ingress on :2222, data in ./data
+```
+
+The web password is printed once on first start (or set `SHELLGATE_PASSWORD`; `shellgate reset-password` prints a new one).
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SHELLGATE_LISTEN` | `:8080` | HTTP(S) bind address |
+| `SHELLGATE_PUBLIC_URL` | `http://localhost:8080` | base URL written into agent tickets |
+| `SHELLGATE_DATA_DIR` | `./data` | SQLite db, master key, known_hosts, ingress host key |
+| `SHELLGATE_PASSWORD` | generated | web UI password |
+| `SHELLGATE_TLS_CERT` / `SHELLGATE_TLS_KEY` | | enable HTTPS |
+| `SHELLGATE_SSH_LISTEN` | `:2222` | agent SSH ingress (`off` to disable) |
+| `SHELLGATE_SSH_HOST` | host of public URL | host name printed in the SSH ticket line |
+| `SHELLGATE_LOG_LEVEL` | `info` | |
+
+## Workflow
+
+1. **Sessions → 新建本地会话** or **连接配置 → 打开会话** for SSH. Host keys are confirmed on first contact and refused when they change; passwords, key passphrases and MFA codes are asked for in the browser.
+2. Open the session. The terminal is yours until you press **交还给 Agent**.
+3. **共享授权 → 创建授权**: agent name, capabilities (`observe`, `exec`, `interact`, `assist`), optional "every command needs approval", expiry. Copy the generated ticket to the agent. The token is shown once.
+4. Watch the agent work. Pending approvals appear in the side panel and the **待审批** inbox with the exact command and the rule that triggered.
+5. **接管** to type yourself (this pauses the agent), **中断前台** to send Ctrl-C, **终止会话** to end it. These are three different buttons on purpose.
+6. When the agent asks for help (password, MFA, a choice), enter **敏感模式** if secrets are involved, do the step, then **已完成，通知 Agent**.
+7. Revoke the grant or terminate the session when done. Revocation is immediate and cancels the agent's pending requests.
+
+## Agent interfaces
+
+All three use the grant token and go through the same policy and control checks.
+
+**CLI** (`bin/sgsh`, credentials in `~/.config/sgsh/credentials.json`):
+
+```bash
+sgsh connect http://host:8080 sg_...
+sgsh exec 'git status'                 # submit, wait, print output; exit code = command's
+sgsh exec --marker suffix 'ls'         # inside sudo -s / nested ssh where the prompt hook is absent
+sgsh output --follow                   # watch the terminal stream
+sgsh interact --reason "answer prompt" # ask for interactive mode, then: sgsh input 'y\n'
+sgsh assist --sensitive "enter the sudo password"
+```
+
+Exit codes: the command's status; `126` denied; `125` cancelled/unknown; `124` still running after `--wait`; `75` human in control or sensitive mode (retry later); `77` grant revoked/expired.
+
+**SSH ingress**: `ssh -p 2222 <agent>@host 'command'` runs one reviewed command (token as password, or a public key registered on the grant). An interactive `ssh` attaches to the shared terminal and requests interactive mode automatically.
+
+**MCP**: Streamable HTTP at `/mcp` with `Authorization: Bearer sg_...`. Tools: `session_info`, `read_output`, `exec_command`, `get_operation`, `wait_operation`, `cancel_operation`, `interrupt`, `request_interactive`, `end_interactive`, `send_input`, `request_assist`. See `skill/shellgate/SKILL.md` for the agent-facing guide.
+
+The full HTTP contract is in `docs/api.md`.
+
+## How command completion is detected
+
+After the shell starts, ShellGate types one POSIX line that defines a hook printing `OSC 133;D;<exit>` before every prompt (bash `PROMPT_COMMAND`, zsh `precmd`). The marker is stripped from what humans see. For shells without the hook (sh/dash), or when the agent passes `--marker suffix` for a nested shell, the marker is appended to the command itself. A command whose marker never arrives stays `running` until the agent interrupts it or its timeout reports `unknown`; the session's `busy` flag tells agents the prompt is not back.
+
+## Development
+
+```bash
+make test          # go vet + unit tests (term parser/ring, policy)
+make server        # binaries only
+scripts/smoke.sh   # end-to-end: real bash session, CLI, SSH ingress, MCP, approvals, takeover, sensitive mode
+scripts/dev.sh start|stop|log   # throwaway instance on :18090 / :18222, data in temp/dev, password devpass
+cd web && npm run dev            # UI on :5173 proxied to :8080 (or SHELLGATE_DEV_API)
+```
+
+Data layout: `data/shellgate.db` (config, grants, rules, op history, audit), `data/master.key` (credential encryption key, 0600), `data/known_hosts`, `data/ssh_host_ed25519_key`. Terminal output lives in memory only and is not persisted.
+
+## Not in this version
+
+Multi-user or multi-tenant management, several agents typing at once, file transfer, port forwarding, agent forwarding, and any sandboxing claim about what commands do.

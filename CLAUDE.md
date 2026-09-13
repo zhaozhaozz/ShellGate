@@ -1,0 +1,21 @@
+# ShellGate
+
+Shared shell sessions for humans and AI agents (Go backend + React/xterm UI). Requirements live in `first-design.md`; the HTTP contract in `docs/api.md`; user-facing docs in `README.md`.
+
+## Architecture rules
+
+- Every operation from the web UI, agent REST API, SSH ingress or MCP goes through `internal/service`. Adapters never touch `internal/session` state directly except through the service's helpers (reading the ring, subscribing to events).
+- Behavioural guarantees are enforced in `internal/session`, not in the UI: control ownership (`SetController`), modes (`SetMode`), sensitive mode (`SetSensitive`), the op queue and completion markers. If the UI hides a button, the backend must still reject the action.
+- Policy decisions are made once, at submission, in `internal/policy`; an op record is immutable afterwards and approvals bind to that record. Never re-evaluate or rewrite a command after approval.
+- Agents only ever receive `model.Op`, `model.Session`, output bytes and `model.Grant` for their own grant. Connection configs, credentials, other sessions and policy rules are human-only. "Not found" and "not authorized" must be the same error for agents.
+- Sensitive-mode output must never enter the ring buffer, op capture, audit or logs. The only path is the human WebSocket sinks.
+- Secrets at rest: grant tokens and the UI password are stored as SHA-256 hashes; SSH credentials are AES-GCM sealed with `data/master.key`.
+- Completion detection is the OSC 133;D marker (`internal/term/marker.go`). Do not add heuristics that guess completion from prompt text.
+
+## Commands
+
+- `make test` runs `go vet` and unit tests (`internal/term`, `internal/policy`).
+- `make web` builds the UI into `internal/webembed/dist` (embedded via `go:embed`; rebuild the Go binary afterwards). `make server` builds `bin/shellgate` and `bin/sgsh`.
+- `scripts/smoke.sh` is the end-to-end test against a real local bash session (CLI, SSH ingress, MCP, approvals, takeover, sensitive mode). Run it after any change to session, service or policy.
+- `scripts/dev.sh start|stop|restart|log` runs a throwaway instance on 127.0.0.1:18090 (SSH 18222) with data in `temp/dev` and password `devpass`. Port 18080 on this machine is taken by Jenkins.
+- Do not `pkill -f shellgate` from an agent shell: the pattern matches the shell itself. Use `scripts/dev.sh stop`.

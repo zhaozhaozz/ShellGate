@@ -1,0 +1,140 @@
+# ShellGate HTTP API
+
+All JSON. Errors: `{"error": "<message>", "code": "<machine_code>"}` with a 4xx/5xx status.
+Common codes: `unauthorized`, `forbidden`, `not_found`, `invalid`, `human_in_control`,
+`sensitive_mode`, `not_interactive`, `session_not_running`, `capability_missing`,
+`grant_revoked`, `grant_expired`, `op_not_pending`, `busy`.
+
+Types are defined in `internal/model/model.go`; the JSON tags there are the wire format.
+
+## Authentication
+
+- **Human (web UI)**: `POST /api/login {"password"}` sets an HttpOnly cookie `sg_session`.
+  `POST /api/logout`. `GET /api/me` → `{"role":"user"}` or 401. Everything under `/api/` except
+  `/api/login`, `/api/health`, `/api/meta` and `/api/agent/...` requires the cookie.
+- **Agent**: `Authorization: Bearer sg_<token>` (the grant token) on `/api/agent/...` and `/mcp`.
+
+`GET /api/health` → `{"ok":true,"version"}`; `GET /api/meta` → `{"version","public_url","ssh_addr","ssh_host_fingerprint"}`.
+
+## Human API
+
+### Connections (saved configs)
+
+- `GET /api/connections` → `Connection[]`
+- `POST /api/connections` body: `{name, kind, local?, ssh?, credential?: {password, private_key, passphrase}, save_credential: bool}` → `Connection`
+- `PUT /api/connections/{id}` same body (credential omitted = keep; `clear_credential: true` removes) → `Connection`
+- `DELETE /api/connections/{id}`
+
+### Opening a session (connect flow with in-app authentication)
+
+- `POST /api/connections/{id}/sessions` body: `{name?, credential?: {password, private_key, passphrase}, cols?, rows?}`
+  - `200 {"session": Session}` when the shell is up.
+  - `200 {"challenge": Challenge}` when the server needs the user:
+    ```json
+    {"challenge": {"attempt_id": "att_...", "type": "hostkey", "fingerprint": "SHA256:...", "key_type": "ssh-ed25519", "host": "1.2.3.4:22", "changed": false}}
+    {"challenge": {"attempt_id": "att_...", "type": "prompt", "instruction": "...", "prompts": [{"text": "Verification code: ", "echo": false}]}}
+    ```
+  - `4xx {"error"}` on failure (auth failed, host key changed and refused, dial error).
+- `POST /api/connect-attempts/{attempt_id}` body: `{accept_hostkey: true}` or `{answers: ["..."]}` or `{cancel: true}` → same response shape as above (may chain into another challenge).
+
+Quick local shell without a saved connection: `POST /api/sessions` body `{name?, kind:"local", local:{shell,dir,env}}` → `{"session"}`.
+
+### Sessions
+
+- `GET /api/sessions?all=1` → `Session[]` (live ones; `all=1` includes terminated history)
+- `GET /api/sessions/{id}` → `Session`
+- `PATCH /api/sessions/{id}` `{name}` → `Session`
+- `POST /api/sessions/{id}/reconnect` `{credential?}` → `{"session"}` / `{"challenge"}` (only when `state == disconnected`; starts a new shell under the same id; grants stay valid)
+- `POST /api/sessions/{id}/terminate` → `Session`
+- `POST /api/sessions/{id}/control` `{"action": "take" | "release"}` → `Session`
+  - `take`: human owns input; queued/pending agent ops are cancelled; agent input rejected from now on.
+  - `release`: agent may operate again (requires at least one active grant).
+- `POST /api/sessions/{id}/sensitive` `{"on": bool}` → `Session` (on: also takes control; output stops being recorded/forwarded to agents)
+- `POST /api/sessions/{id}/mode` `{"mode": "command" | "interactive", "duration": seconds}` → `Session` (human-initiated mode switch)
+- `POST /api/sessions/{id}/interrupt` → sends Ctrl-C to the foreground program (does not change control)
+- `POST /api/sessions/{id}/input` `{"data": "..."}` → 204 (human input outside the WebSocket; same rules as WS input)
+- `GET /api/sessions/{id}/ops?limit=100` → `Op[]` newest first
+- `GET /api/sessions/{id}/output?offset=&max=` → `{"data","offset","gap"}` (same as agent endpoint, no wait)
+
+### WebSocket terminal `GET /api/sessions/{id}/ws` (cookie auth)
+
+Server → client:
+- text `{"t":"hello","session":Session,"offset":N}` first; then binary frames = terminal output (scrollback replay followed by live data).
+- text `{"t":"session","session":Session}` whenever session state changes.
+- text `{"t":"op","op":Op}` whenever an op of this session changes.
+- text `{"t":"notice","level":"info|warn","text":"..."}` human-readable notices (input ignored because agent controls, disconnected, ...).
+
+Client → server:
+- text `{"t":"input","data":"..."}` (ignored with a notice unless `controller == "human"`)
+- text `{"t":"resize","cols":N,"rows":N}`
+- text `{"t":"ping"}`
+
+### Ops / approvals
+
+- `GET /api/approvals` → `Op[]` all ops in `pending_approval` or `waiting_human` across sessions (for badges/inbox)
+- `GET /api/ops/{id}` → `Op` ; `GET /api/ops/{id}/output?strip=1` → `{"data","truncated"}`
+- `POST /api/ops/{id}/approve` `{"scope":"once"}` or `{"scope":"temp","duration":1800}` → `Op`
+  - `once`: only this record executes. `temp`: also creates an `approval`-sourced allow rule bound to this agent, session, kind and the exact command text, expiring after `duration` seconds.
+- `POST /api/ops/{id}/deny` `{"reason"?}` → `Op`
+- `POST /api/ops/{id}/cancel` → `Op` (queued / pending / waiting_human)
+- `POST /api/ops/{id}/resolve` `{"note"?}` → `Op` (assist request done; the agent is told "human interaction completed"; if the assist asked for sensitive mode, this also turns it off)
+
+### Grants
+
+- `GET /api/grants?session_id=` → `Grant[]`
+- `POST /api/grants` `{session_id, agent_name, capabilities: [...], require_approval, expires_in: seconds|0, note, ssh_public_key?}` → `{"grant": Grant, "token": "sg_...", "ticket": "<copyable text>", "mcp_config": {...}, "ssh_command": "ssh -p 2222 ..."}` (token shown once)
+- `GET /api/grants/{id}` → `Grant`
+- `POST /api/grants/{id}/revoke` → `Grant` (pending ops of that grant are cancelled)
+- `DELETE /api/grants/{id}` (revoked/expired only)
+
+### Policy
+
+- `GET /api/policy/rules` → `Rule[]` ordered
+- `POST /api/policy/rules` `{order, enabled, agent, session_id, kind, pattern, action, reason}` → `Rule`
+- `PUT /api/policy/rules/{id}` same → `Rule`
+- `DELETE /api/policy/rules/{id}`
+- `POST /api/policy/test` `{command, agent?, session_id?, kind?}` → `Decision` (dry run)
+- `GET /api/settings` → `Settings` ; `PUT /api/settings` → `Settings`
+
+### Audit
+
+- `GET /api/audit?session_id=&agent=&type=&since=RFC3339&until=&limit=200&before_id=` → `AuditEvent[]` newest first
+
+### Events `GET /api/events` (SSE, cookie auth)
+
+`event: change` / `data: {"kind":"session|op|grant|rule|connection","id":"...","session_id":"..."}`.
+Clients refetch the affected list. A `ping` comment is sent every 20s.
+
+## Agent API (`Authorization: Bearer sg_...`)
+
+Every call is checked against the grant (revoked / expired → 401 with `grant_revoked` / `grant_expired`), its
+capabilities (403 `capability_missing`) and the session state. Sensitive mode → 409 `sensitive_mode` for any
+input/exec; human control → 409 `human_in_control` for exec/input/interact.
+
+- `GET /api/agent/me` → `{"grant": Grant, "session": Session, "server_time"}`
+- `GET /api/agent/sessions` → `Session[]` (only the granted session)
+- `GET /api/agent/sessions/{id}` → `Session`
+- `GET /api/agent/sessions/{id}/output?offset=N&max=65536&wait=20&strip=1` → `{"data","offset","gap","busy","running_op","state","controller","mode","sensitive"}`
+  - `offset` = byte cursor (start with 0 or the `offset` from `me`); `wait` seconds long-polls for new data; `gap: true` means data before `offset` was lost (buffer wrapped) — nothing is silently skipped; `strip=1` removes ANSI escapes. Sensitive-mode output is never included.
+- `POST /api/agent/sessions/{id}/exec` `{"command","timeout"?: seconds,"marker"?: "auto"|"suffix"}` → `Op` (state may be `pending_approval`, `queued` or `running`; `denied` returns 200 with the decision so the agent can read the reason)
+- `GET /api/agent/ops/{id}` → `Op` ; `GET /api/agent/ops/{id}/output?strip=1` → `{"data","truncated","state","exit_code"}`
+- `GET /api/agent/ops/{id}/wait?timeout=30` → `Op` — returns as soon as the op is terminal or `waiting_human`, or after timeout (still non-terminal → the caller must not assume success).
+- `POST /api/agent/ops/{id}/cancel` → `Op` (own pending/queued ops)
+- `POST /api/agent/sessions/{id}/interrupt` → 204 (Ctrl-C; cap `exec`)
+- `POST /api/agent/sessions/{id}/interact` `{"duration": seconds, "reason"}` → `Op` (kind `interact`; when approved the session enters interactive mode until the deadline)
+- `POST /api/agent/sessions/{id}/interact/end` → `Session` (back to command mode)
+- `POST /api/agent/sessions/{id}/input` `{"data"}` → 204 (interactive mode only; cap `interact`)
+- `POST /api/agent/sessions/{id}/assist` `{"message","sensitive": bool}` → `Op` (kind `assist`, state `waiting_human`; `wait` on it; completes when the human resolves it)
+
+## SSH ingress (port 2222 by default)
+
+`ssh -p 2222 <anything>@host` with the grant token as password (or the grant's registered public key).
+
+- `ssh ... 'command'` → submits an exec op, waits, prints its output, exits with the command's exit code (126 denied, 125 cancelled/unknown, 124 timeout).
+- interactive `ssh ...` → attaches to the session output. Typing sends input only while the session is in interactive mode and the agent controls it; otherwise the client sees a notice. An `interact` request is submitted automatically on attach when the mode is `command`.
+
+## MCP (`POST /mcp`, Streamable HTTP, bearer token)
+
+Tools map 1:1 to the agent API: `session_info`, `read_output`, `exec_command`, `get_operation`,
+`wait_operation`, `cancel_operation`, `interrupt`, `request_interactive`, `end_interactive`,
+`send_input`, `request_assist`.
