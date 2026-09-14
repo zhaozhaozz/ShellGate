@@ -32,7 +32,7 @@ make web server            # build the UI (Node 22) and the binaries bin/shellga
 ./bin/shellgate            # http://localhost:8080, agent SSH ingress on :2222, data in ./data
 ```
 
-The web password is printed once on first start (or set `SHELLGATE_PASSWORD`; `shellgate reset-password` prints a new one).
+The web password is printed once on first start (or set `SHELLGATE_PASSWORD`; `shellgate reset-password` prints a new one and logs every browser out). A browser login stays valid for 30 days and survives server restarts; ticking **记住密码** on the login page additionally keeps the password in that browser's localStorage and re-logs in automatically when the session expires.
 
 | Variable | Default | Meaning |
 |---|---|---|

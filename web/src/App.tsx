@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
-import { get, loadMeta } from "./api";
+import { autoLogin, get, loadMeta, savePassword } from "./api";
 import { Layout } from "./components/Layout";
 import { stopEvents } from "./events";
 import { Approvals } from "./pages/Approvals";
@@ -18,8 +18,19 @@ export function App() {
 
   useEffect(() => {
     loadMeta().then((m) => setVersion(m.version)).catch(() => {});
-    get("/api/me").then(() => setAuthed(true)).catch(() => setAuthed(false));
-    const onUnauth = () => { stopEvents(); setAuthed(false); };
+    // No valid cookie (first visit, expiry, or a password change): replay the
+    // remembered password before showing the login form.
+    get("/api/me").then(() => setAuthed(true)).catch(async () => setAuthed(await autoLogin()));
+    let retrying = false;
+    const onUnauth = async () => {
+      stopEvents();
+      if (!retrying) {
+        retrying = true;
+        if (await autoLogin()) { window.location.reload(); return; }
+        retrying = false;
+      }
+      setAuthed(false);
+    };
     window.addEventListener("shellgate:unauthorized", onUnauth);
     return () => window.removeEventListener("shellgate:unauthorized", onUnauth);
   }, []);
@@ -28,7 +39,7 @@ export function App() {
   if (!authed) return <Login onLogin={() => setAuthed(true)} />;
   return (
     <Routes>
-      <Route path="/" element={<Layout version={version} onLogout={() => { stopEvents(); setAuthed(false); }} />}>
+      <Route path="/" element={<Layout version={version} onLogout={() => { savePassword(""); stopEvents(); setAuthed(false); }} />}>
         <Route index element={<Navigate to="/sessions" replace />} />
         <Route path="sessions" element={<Sessions />} />
         <Route path="sessions/:id" element={<SessionView />} />

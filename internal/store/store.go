@@ -65,6 +65,8 @@ CREATE TABLE IF NOT EXISTS ops (
   exit_code INTEGER, error TEXT NOT NULL DEFAULT '', output_len INTEGER NOT NULL DEFAULT 0, truncated INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL, started_at TEXT, finished_at TEXT);
 CREATE INDEX IF NOT EXISTS ops_session ON ops(session_id, created_at);
+CREATE TABLE IF NOT EXISTS web_sessions (
+  token_hash TEXT PRIMARY KEY, pw_hash TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, type TEXT NOT NULL, session_id TEXT NOT NULL DEFAULT '',
   agent TEXT NOT NULL DEFAULT '', op_id TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '{}');
@@ -127,6 +129,37 @@ func (s *Store) LoadSettings() (model.Settings, error) {
 func (s *Store) SaveSettings(st model.Settings) error {
 	b, _ := json.Marshal(st)
 	return s.SetSetting("settings", string(b))
+}
+
+// ---- web sessions (login cookies survive restarts) ----
+
+func (s *Store) PutWebSession(tokenHash, pwHash string, expires time.Time) error {
+	_, err := s.db.Exec(`INSERT INTO web_sessions(token_hash,pw_hash,created_at,expires_at) VALUES(?,?,?,?)
+		ON CONFLICT(token_hash) DO UPDATE SET expires_at=excluded.expires_at`, tokenHash, pwHash, ts(time.Now()), ts(expires))
+	return err
+}
+
+// GetWebSession returns the password hash the session was created under and its expiry.
+func (s *Store) GetWebSession(tokenHash string) (pwHash string, expires time.Time, ok bool) {
+	var e string
+	err := s.db.QueryRow(`SELECT pw_hash, expires_at FROM web_sessions WHERE token_hash=?`, tokenHash).Scan(&pwHash, &e)
+	if err != nil {
+		return "", time.Time{}, false
+	}
+	return pwHash, mustTS(e), true
+}
+
+func (s *Store) DeleteWebSession(tokenHash string) {
+	_, _ = s.db.Exec(`DELETE FROM web_sessions WHERE token_hash=?`, tokenHash)
+}
+
+func (s *Store) DeleteAllWebSessions() error {
+	_, err := s.db.Exec(`DELETE FROM web_sessions`)
+	return err
+}
+
+func (s *Store) PurgeWebSessions(now time.Time) {
+	_, _ = s.db.Exec(`DELETE FROM web_sessions WHERE expires_at < ?`, ts(now))
 }
 
 // ---- connections ----

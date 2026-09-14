@@ -21,6 +21,23 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   return data as T;
 }
 
+// Optional "remember password": the password is kept in this browser's
+// localStorage (the user opts in on the login page) and replayed when the
+// session cookie is missing or expired.
+const PW_KEY = "shellgate_password";
+export function savedPassword(): string {
+  try { return localStorage.getItem(PW_KEY) ?? ""; } catch { return ""; }
+}
+export function savePassword(p: string) {
+  try { p ? localStorage.setItem(PW_KEY, p) : localStorage.removeItem(PW_KEY); } catch { /* private mode */ }
+}
+// autoLogin replays the saved password once; a rejected password is forgotten.
+export async function autoLogin(): Promise<boolean> {
+  const p = savedPassword();
+  if (!p) return false;
+  try { await request("POST", "/api/login", { password: p }); return true; } catch { savePassword(""); return false; }
+}
+
 export const get = <T,>(p: string) => request<T>("GET", p);
 export const post = <T,>(p: string, b?: unknown) => request<T>("POST", p, b ?? {});
 export const put = <T,>(p: string, b: unknown) => request<T>("PUT", p, b);

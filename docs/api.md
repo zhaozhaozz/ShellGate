@@ -9,7 +9,7 @@ Types are defined in `internal/model/model.go`; the JSON tags there are the wire
 
 ## Authentication
 
-- **Human (web UI)**: `POST /api/login {"password"}` sets an HttpOnly cookie `sg_session`.
+- **Human (web UI)**: `POST /api/login {"password"}` sets an HttpOnly cookie `sg_session` (30 days; sessions are stored hashed in SQLite, so they survive restarts, and are invalidated by a password change).
   `POST /api/logout`. `GET /api/me` → `{"role":"user"}` or 401. Everything under `/api/` except
   `/api/login`, `/api/health`, `/api/meta` and `/api/agent/...` requires the cookie.
 - **Agent**: `Authorization: Bearer sg_<token>` (the grant token) on `/api/agent/...` and `/mcp`.

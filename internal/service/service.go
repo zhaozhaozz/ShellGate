@@ -182,6 +182,7 @@ func (s *Service) housekeeping() {
 			}
 		}
 		s.store.PurgeExpiredRules()
+		s.store.PurgeWebSessions(time.Now())
 		s.reloadPolicy()
 	}
 }
@@ -277,12 +278,14 @@ func (s *Service) initPassword() error {
 	return nil
 }
 
-// ResetPassword generates a new password, stores its hash and returns it.
+// ResetPassword generates a new password, stores its hash, invalidates every
+// browser login and returns it.
 func ResetPassword(st *store.Store) (string, error) {
 	pw, h := secret.NewToken("")
 	if err := st.SetSetting("password_hash", h); err != nil {
 		return "", err
 	}
+	_ = st.DeleteAllWebSessions()
 	return pw, nil
 }
 
@@ -305,27 +308,46 @@ func (s *Service) Login(password, remote string) (string, error) {
 		s.Audit(model.AuditEvent{Type: "login.fail", Agent: "human", Detail: map[string]any{"remote": remote}})
 		return "", errf(401, "unauthorized", "密码错误")
 	}
-	tok, _ := secret.NewToken("")
-	s.cookies[tok] = now.Add(7 * 24 * time.Hour)
+	tok, hash := secret.NewToken("")
+	exp := now.Add(WebSessionTTL)
+	// Persist (hashed) so a server restart does not log the browser out.
+	if err := s.store.PutWebSession(hash, s.pwHash, exp); err != nil {
+		return "", err
+	}
+	s.cookies[tok] = exp
 	delete(s.failures, remote)
 	s.Audit(model.AuditEvent{Type: "login.success", Agent: "human", Detail: map[string]any{"remote": remote}})
 	return tok, nil
 }
 
+// WebSessionTTL is how long a browser login stays valid.
+const WebSessionTTL = 30 * 24 * time.Hour
+
+// CheckCookie validates a login cookie against the in-memory cache and, on a
+// miss (e.g. after a restart), the persisted sessions. Sessions created under
+// a previous password are rejected.
 func (s *Service) CheckCookie(tok string) bool {
 	if tok == "" {
 		return false
 	}
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
-	exp, ok := s.cookies[tok]
-	if !ok {
-		return false
-	}
-	if time.Now().After(exp) {
+	now := time.Now()
+	if exp, ok := s.cookies[tok]; ok {
+		if now.Before(exp) {
+			return true
+		}
 		delete(s.cookies, tok)
+	}
+	hash := secret.Hash(tok)
+	pw, exp, ok := s.store.GetWebSession(hash)
+	if !ok || now.After(exp) || pw != s.pwHash {
+		if ok {
+			s.store.DeleteWebSession(hash)
+		}
 		return false
 	}
+	s.cookies[tok] = exp
 	return true
 }
 
@@ -333,6 +355,7 @@ func (s *Service) Logout(tok string) {
 	s.authMu.Lock()
 	delete(s.cookies, tok)
 	s.authMu.Unlock()
+	s.store.DeleteWebSession(secret.Hash(tok))
 }
 
 // ---- agent authentication ----

@@ -220,7 +220,7 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	a.setCookie(w, tok, 7*24*3600)
+	a.setCookie(w, tok, int(service.WebSessionTTL.Seconds()))
 	writeJSON(w, 200, map[string]any{"role": "user"})
 }
 

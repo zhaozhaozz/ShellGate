@@ -189,5 +189,21 @@ check "reconnect keeps shell choice" "$(human "$B/api/sessions/$SID" | jq "d['ta
 check "terminate" "$(human -d '{}' "$B/api/sessions/$SID/terminate" | jq "d['state']")" terminated
 check "audit has events" "$(human "$B/api/audit?session_id=$SID&limit=5" | jq "len(d) > 0")" True
 
+# --- browser logins survive a restart and die with a password reset
+start_server() {
+  SHELLGATE_LISTEN=127.0.0.1:$PORT SHELLGATE_SSH_LISTEN=127.0.0.1:$SSHPORT SHELLGATE_DATA_DIR=$DIR/data SHELLGATE_SSH_CONFIG=$PWD/$DIR/ssh_config \
+  SHELLGATE_PASSWORD=${1-smokepass} SHELLGATE_PUBLIC_URL=$B ./bin/shellgate serve >>"$DIR/server.log" 2>&1 &
+  PID=$!
+  for _ in $(seq 1 50); do curl -sf "$B/api/health" >/dev/null && break; sleep 0.1; done
+}
+kill "$PID"; wait "$PID" 2>/dev/null || true
+start_server
+check "login cookie valid after restart" "$(curl -s -b "$CJ" -o /dev/null -w '%{http_code}' "$B/api/me")" 200
+kill "$PID"; wait "$PID" 2>/dev/null || true
+NEWPW=$(SHELLGATE_DATA_DIR=$DIR/data ./bin/shellgate reset-password | sed 's/.*: //')
+start_server ""   # no fixed password: the freshly generated one is in effect
+check "password reset invalidates old logins" "$(curl -s -b "$CJ" -o /dev/null -w '%{http_code}' "$B/api/me")" 401
+check "new password works" "$(curl -s -c "$CJ" -H "$J" -d "{\"password\":\"$NEWPW\"}" -o /dev/null -w '%{http_code}' "$B/api/login")" 200
+
 echo; echo "passed=$pass failed=$fail"
 [ "$fail" -eq 0 ]
