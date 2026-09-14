@@ -52,9 +52,13 @@ export function ConnectFlow({ title, askCredential, begin, onDone, onCancel }: C
   const fetchLog = useCallback(async (): Promise<boolean> => {
     const id = attemptRef.current;
     if (!id) return true;
+    const after = logNext.current;
     try {
-      const r = await get<ConnectLog>(`/api/connect-attempts/${encodeURIComponent(id)}/log?after=${logNext.current}`);
+      const r = await get<ConnectLog>(`/api/connect-attempts/${encodeURIComponent(id)}/log?after=${after}`);
       if (closed.current) return true;
+      // Two fetches can race (poll + final fetch); only the first one to
+      // return for a given cursor may append, otherwise lines would repeat.
+      if (attemptRef.current !== id || logNext.current !== after) return r.done;
       if (r.lines.length > 0) setLog((xs) => [...xs, ...r.lines]);
       logNext.current = r.next;
       if (r.done) logDone.current = true;
