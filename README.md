@@ -81,6 +81,10 @@ Exit codes: the command's status; `126` denied; `125` cancelled/unknown; `124` s
 
 The full HTTP contract is in `docs/api.md`.
 
+## Terminal font
+
+The web terminal ships MesloLGS NF (the Nerd Font build of Meslo used by powerlevel10k, Apache 2.0, in `web/public/fonts/`), so prompt glyphs and icons render without installing anything on the client. The terminal waits for the font before opening so the cell grid is measured with the right metrics.
+
 ## How command completion is detected
 
 After the shell starts, ShellGate types one POSIX line that defines a hook printing `OSC 133;D;<exit>` before every prompt (bash `PROMPT_COMMAND`, zsh `precmd`). The marker is stripped from what humans see. For shells without the hook (sh/dash), or when the agent passes `--marker suffix` for a nested shell, the marker is appended to the command itself. A command whose marker never arrives stays `running` until the agent interrupts it or its timeout reports `unknown`; the session's `busy` flag tells agents the prompt is not back.
