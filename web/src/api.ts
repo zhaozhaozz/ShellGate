@@ -1,7 +1,7 @@
 import type { Meta } from "./types";
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string, public code?: string) { super(message); }
+  constructor(public status: number, message: string, public code?: string, public body?: Record<string, unknown>) { super(message); }
 }
 
 // The human UI authenticates with the sg_session cookie only; a 401 from any
@@ -16,7 +16,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   if (!res.ok) {
     if (res.status === 401 && path.startsWith("/api/") && path !== "/api/login") window.dispatchEvent(new Event("shellgate:unauthorized"));
     const d = data as { error?: string; code?: string } | null;
-    throw new ApiError(res.status, d?.error ?? res.statusText, d?.code);
+    throw new ApiError(res.status, d?.error ?? res.statusText, d?.code, d ?? undefined);
   }
   return data as T;
 }

@@ -131,9 +131,16 @@ if command -v sshd >/dev/null || [ -x /usr/sbin/sshd ]; then
   R=$(human -d '{"name":"up1"}' "$B/api/connections/$CID/sessions")
   check "ssh connect asks to confirm host key" "$(echo "$R" | jq "(d.get('challenge') or {}).get('type')")" hostkey
   ATT=$(echo "$R" | jq "d['challenge']['attempt_id']")
+  check "connect log streams before accept" "$(human "$B/api/connect-attempts/$ATT/log" | jq "(d['done'], any('收到主机密钥' in l for l in d['lines']), any('TCP 已连接' in l for l in d['lines']))")" "(False, True, True)"
   R=$(human -d '{"accept_hostkey":true}' "$B/api/connect-attempts/$ATT")
   USID=$(echo "$R" | jq "(d.get('session') or {}).get('id','')")
   check "ssh session running after accept" "$(echo "$R" | jq "(d.get('session') or {}).get('state')")" running
+  check "connect log complete after success" "$(human "$B/api/connect-attempts/$ATT/log?after=0" | jq "(d['done'], d.get('error',''), any('尝试公钥认证' in l for l in d['lines']), any('已连接' in l for l in d['lines']))")" "(True, '', True, True)"
+  BAD=$(human -d "{\"name\":\"bad-port\",\"kind\":\"ssh\",\"ssh\":{\"host\":\"127.0.0.1\",\"port\":1,\"user\":\"x\"}}" "$B/api/connections" | jq "d['id']")
+  RB=$(human -d '{"name":"bad1"}' "$B/api/connections/$BAD/sessions")
+  check "failed connect returns its attempt id" "$(echo "$RB" | jq "(d.get('code'), bool(d.get('attempt_id')))")" "('connect_failed', True)"
+  BATT=$(echo "$RB" | jq "d['attempt_id']")
+  check "failed connect keeps its log with the error" "$(human "$B/api/connect-attempts/$BATT/log" | jq "(d['done'], 'refused' in d.get('error','') or 'dial' in d.get('error',''), any('TCP 连接失败' in l for l in d['lines']))")" "(True, True, True)"
   sleep 3
   check "ssh session shell integration" "$(human "$B/api/sessions/$USID" | jq "d['integration']")" prompt
   UTOK=$(human -d "{\"session_id\":\"$USID\",\"agent_name\":\"up-agent\",\"capabilities\":[\"observe\",\"exec\"],\"expires_in\":600}" "$B/api/grants" | jq "d['token']")

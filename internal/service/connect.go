@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/self/shellgate/internal/model"
@@ -59,9 +60,46 @@ type attempt struct {
 	events  chan attemptEvent
 	answers chan Answer
 	started time.Time
+
+	logMu    sync.Mutex
+	lines    []string
+	done     bool
+	finalErr string
+}
+
+// logf appends a timestamped line to the attempt's verbose log.
+func (a *attempt) logf(format string, args ...any) {
+	a.logMu.Lock()
+	a.lines = append(a.lines, fmt.Sprintf("[+%.2fs] ", time.Since(a.started).Seconds())+fmt.Sprintf(format, args...))
+	a.logMu.Unlock()
+}
+
+// AttemptLog is the verbose connect log of one attempt.
+type AttemptLog struct {
+	Lines []string `json:"lines"`
+	Next  int      `json:"next"`
+	Done  bool     `json:"done"`
+	Error string   `json:"error,omitempty"`
+}
+
+// AttemptLogSince returns log lines after index `after`.
+func (s *Service) AttemptLogSince(id string, after int) (AttemptLog, error) {
+	s.mu.RLock()
+	a := s.attempts[id]
+	s.mu.RUnlock()
+	if a == nil {
+		return AttemptLog{}, errf(404, "not_found", "连接尝试不存在或已过期")
+	}
+	a.logMu.Lock()
+	defer a.logMu.Unlock()
+	if after < 0 || after > len(a.lines) {
+		after = len(a.lines)
+	}
+	return AttemptLog{Lines: append([]string{}, a.lines[after:]...), Next: len(a.lines), Done: a.done, Error: a.finalErr}, nil
 }
 
 func (a *attempt) ConfirmHostKey(ctx context.Context, host, keyType, fp string, changed bool) (bool, error) {
+	a.logf("请求用户确认主机密钥 %s（%s）", host, keyType)
 	a.events <- attemptEvent{challenge: &Challenge{AttemptID: a.id, Type: "hostkey", Host: host, KeyType: keyType, Fingerprint: fp, Changed: changed}}
 	select {
 	case ans := <-a.answers:
@@ -75,6 +113,7 @@ func (a *attempt) ConfirmHostKey(ctx context.Context, host, keyType, fp string, 
 }
 
 func (a *attempt) Prompt(ctx context.Context, instruction string, prompts []term.Prompt) ([]string, error) {
+	a.logf("请求用户输入 %d 项（%s）", len(prompts), strings.TrimSpace(strings.SplitN(instruction, "\n", 2)[0]))
 	a.events <- attemptEvent{challenge: &Challenge{AttemptID: a.id, Type: "prompt", Instruction: instruction, Prompts: prompts}}
 	select {
 	case ans := <-a.answers:
@@ -430,12 +469,26 @@ func (s *Service) startSSHAttempt(sess *session.Session, c model.Connection, pro
 	s.attempts[a.id] = a
 	s.mu.Unlock()
 	v := sess.View()
+	a.logf("连接「%s」：%s@%s:%d", c.Name, c.SSH.User, c.SSH.Host, c.SSH.Port)
+	switch {
+	case provided != nil && (provided.Password != "" || provided.PrivateKey != ""):
+		a.logf("使用本次输入的凭据")
+	case cred.Password != "" || cred.PrivateKey != "":
+		a.logf("使用已保存的凭据")
+	case c.SSH.KeyID != "":
+		a.logf("使用托管密钥对 %s", c.SSH.KeyID)
+	case c.SSH.IdentityFile != "":
+		a.logf("使用私钥文件 %s", c.SSH.IdentityFile)
+	default:
+		a.logf("没有可用凭据，将依赖服务器的交互式认证")
+	}
 	go func() {
 		defer cancel()
 		opts := term.SSHOptions{
 			Host: c.SSH.Host, Port: c.SSH.Port, User: c.SSH.User,
 			Password: cred.Password, PrivateKey: cred.PrivateKey, Passphrase: cred.Passphrase,
 			Cols: v.Cols, Rows: v.Rows, KnownHosts: filepath.Join(s.cfg.DataDir, "known_hosts"), Interactor: a,
+			Log: func(line string) { a.logf("%s", line) },
 		}
 		// Key precedence: provided/saved credential > managed key pair > a
 		// key file on the ShellGate host (ssh_config IdentityFile).
@@ -456,6 +509,11 @@ func (s *Service) startSSHAttempt(sess *session.Session, c model.Connection, pro
 		jumps, err := s.resolveJumps(c.SSH.ProxyJump, *c.SSH, fallbackKey)
 		if err == nil {
 			opts.Jumps = jumps
+			if len(jumps) > 0 {
+				a.logf("ProxyJump %q 解析为 %d 跳", c.SSH.ProxyJump, len(jumps))
+			}
+		} else {
+			a.logf("ProxyJump 解析失败：%v", err)
 		}
 		var b term.Backend
 		var fp string
@@ -463,6 +521,7 @@ func (s *Service) startSSHAttempt(sess *session.Session, c model.Connection, pro
 			b, fp, err = term.DialSSH(ctx, opts)
 		}
 		if err != nil {
+			a.logf("连接失败：%v", err)
 			sess.Fail(err.Error())
 			s.Audit(model.AuditEvent{Type: "session.connect_fail", SessionID: sess.ID(), Agent: "human", Detail: map[string]any{"error": err.Error()}})
 			a.events <- attemptEvent{err: err}
@@ -473,41 +532,57 @@ func (s *Service) startSSHAttempt(sess *session.Session, c model.Connection, pro
 			_ = s.store.PutConnection(c, nil)
 		}
 		sess.Attach(b)
+		a.logf("会话 %s 已就绪", sess.ID())
 		nv := sess.View()
 		a.events <- attemptEvent{session: &nv}
 	}()
-	return s.awaitAttempt(a)
+	// Return quickly so the UI can show the attempt id and start streaming
+	// the log; the client keeps waiting through AnswerAttempt.
+	return s.awaitAttempt(a, 1500*time.Millisecond)
 }
 
-// awaitAttempt waits for the next challenge or the final result.
-func (s *Service) awaitAttempt(a *attempt) (ConnectResult, error) {
+// awaitAttempt waits up to `wait` for the next challenge or the final result.
+func (s *Service) awaitAttempt(a *attempt, wait time.Duration) (ConnectResult, error) {
 	select {
 	case ev := <-a.events:
 		if ev.err != nil {
-			s.dropAttempt(a)
+			s.finishAttempt(a, ev.err)
 			// A failed first connect leaves the session disconnected so the
-			// user can retry with other credentials.
-			return ConnectResult{}, errf(400, "connect_failed", "%v", ev.err)
+			// user can retry with other credentials. The attempt id lets the
+			// client fetch the connect log even when the failure was immediate.
+			return ConnectResult{}, &Error{Code: "connect_failed", Status: 400, Message: ev.err.Error(), Fields: map[string]any{"attempt_id": a.id}}
 		}
 		if ev.challenge != nil {
 			return ConnectResult{Challenge: ev.challenge, AttemptID: a.id}, nil
 		}
-		s.dropAttempt(a)
+		s.finishAttempt(a, nil)
 		return ConnectResult{Session: ev.session}, nil
-	case <-time.After(60 * time.Second):
+	case <-time.After(wait):
 		return ConnectResult{Pending: true, AttemptID: a.id}, nil
 	case <-a.ctx.Done():
-		s.dropAttempt(a)
-		return ConnectResult{}, errf(408, "connect_failed", "连接超时")
+		s.finishAttempt(a, errors.New("连接超时"))
+		return ConnectResult{}, &Error{Code: "connect_failed", Status: 408, Message: "连接超时", Fields: map[string]any{"attempt_id": a.id}}
 	}
 }
 
-func (s *Service) dropAttempt(a *attempt) {
-	s.mu.Lock()
-	delete(s.attempts, a.id)
-	s.mu.Unlock()
+// finishAttempt marks the attempt done, keeps its log readable for a few
+// minutes, then forgets it.
+func (s *Service) finishAttempt(a *attempt, err error) {
+	a.logMu.Lock()
+	a.done = true
+	if err != nil {
+		a.finalErr = err.Error()
+	}
+	a.logMu.Unlock()
 	a.cancel()
+	time.AfterFunc(5*time.Minute, func() {
+		s.mu.Lock()
+		delete(s.attempts, a.id)
+		s.mu.Unlock()
+	})
 }
+
+func (s *Service) dropAttempt(a *attempt) { s.finishAttempt(a, errors.New("已取消")) }
 
 // AnswerAttempt feeds the user's answer to a challenge (or just keeps waiting).
 func (s *Service) AnswerAttempt(id string, ans Answer, hasAnswer bool) (ConnectResult, error) {
@@ -517,7 +592,17 @@ func (s *Service) AnswerAttempt(id string, ans Answer, hasAnswer bool) (ConnectR
 	if a == nil {
 		return ConnectResult{}, errf(404, "not_found", "连接尝试不存在或已结束")
 	}
+	a.logMu.Lock()
+	done, ferr := a.done, a.finalErr
+	a.logMu.Unlock()
+	if done {
+		if ferr != "" {
+			return ConnectResult{}, &Error{Code: "connect_failed", Status: 400, Message: ferr, Fields: map[string]any{"attempt_id": a.id}}
+		}
+		return ConnectResult{}, errf(409, "invalid", "该连接尝试已结束")
+	}
 	if ans.Cancel {
+		a.logf("用户取消")
 		s.dropAttempt(a)
 		return ConnectResult{}, errf(400, "connect_failed", "已取消")
 	}
@@ -528,7 +613,7 @@ func (s *Service) AnswerAttempt(id string, ans Answer, hasAnswer bool) (ConnectR
 			return ConnectResult{}, errf(409, "invalid", "当前没有待回答的问题")
 		}
 	}
-	return s.awaitAttempt(a)
+	return s.awaitAttempt(a, 60*time.Second)
 }
 
 // ---- session control (human) ----

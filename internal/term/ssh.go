@@ -39,6 +39,13 @@ type SSHOptions struct {
 	KnownHosts   string // path to the known_hosts file managed by ShellGate
 	Interactor   Interactor
 	Timeout      time.Duration
+	Log          func(line string) // optional verbose progress log (shown to the user while connecting)
+}
+
+func (o SSHOptions) logf(format string, a ...any) {
+	if o.Log != nil {
+		o.Log(fmt.Sprintf(format, a...))
+	}
 }
 
 // endpoint is what one hop (jump or target) needs to authenticate.
@@ -83,7 +90,8 @@ func DialSSH(ctx context.Context, o SSHOptions) (Backend, string, error) {
 			jumps[i].Close()
 		}
 	}
-	for _, j := range o.Jumps {
+	started := time.Now()
+	for i, j := range o.Jumps {
 		ep := endpoint{host: j.Host, port: j.Port, user: j.User, privateKey: j.PrivateKey, passphrase: j.Passphrase, identityFile: j.IdentityFile}
 		if ep.port == 0 {
 			ep.port = 22
@@ -91,6 +99,7 @@ func DialSSH(ctx context.Context, o SSHOptions) (Backend, string, error) {
 		if ep.user == "" {
 			ep.user = o.User
 		}
+		o.logf("跳板 %d/%d：%s@%s", i+1, len(o.Jumps), ep.user, ep.addr())
 		c, _, err := dialClient(ctx, dial, ep, o)
 		if err != nil {
 			closeJumps()
@@ -107,6 +116,9 @@ func DialSSH(ctx context.Context, o SSHOptions) (Backend, string, error) {
 	}
 
 	target := endpoint{host: o.Host, port: o.Port, user: o.User, password: o.Password, privateKey: o.PrivateKey, passphrase: o.Passphrase, identityFile: o.IdentityFile}
+	if len(o.Jumps) > 0 {
+		o.logf("经跳板连接目标 %s@%s", target.user, target.addr())
+	}
 	client, fingerprint, err := dialClient(ctx, dial, target, o)
 	if err != nil {
 		closeJumps()
@@ -118,6 +130,7 @@ func DialSSH(ctx context.Context, o SSHOptions) (Backend, string, error) {
 		return nil, "", err
 	}
 
+	o.logf("打开会话通道")
 	sess, err := client.NewSession()
 	if err != nil {
 		return fail(err)
@@ -130,6 +143,7 @@ func DialSSH(ctx context.Context, o SSHOptions) (Backend, string, error) {
 		rows = 36
 	}
 	modes := ssh.TerminalModes{ssh.ECHO: 1, ssh.TTY_OP_ISPEED: 14400, ssh.TTY_OP_OSPEED: 14400}
+	o.logf("请求 PTY xterm-256color %dx%d", cols, rows)
 	if err := sess.RequestPty("xterm-256color", rows, cols, modes); err != nil {
 		sess.Close()
 		return fail(err)
@@ -145,10 +159,12 @@ func DialSSH(ctx context.Context, o SSHOptions) (Backend, string, error) {
 		return fail(err)
 	}
 	sess.Stderr = nil // with a PTY everything arrives on stdout
+	o.logf("启动远端 shell")
 	if err := sess.Shell(); err != nil {
 		sess.Close()
 		return fail(err)
 	}
+	o.logf("已连接（耗时 %.1fs）", time.Since(started).Seconds())
 	label := fmt.Sprintf("%s@%s", o.User, target.addr())
 	if len(o.Jumps) > 0 {
 		label += fmt.Sprintf(" via %s", o.Jumps[len(o.Jumps)-1].Host)
@@ -164,6 +180,7 @@ func dialClient(ctx context.Context, dial dialFunc, ep endpoint, o SSHOptions) (
 	var fingerprint string
 	hostKeyCB := func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 		fp := ssh.FingerprintSHA256(key)
+		o.logf("收到主机密钥 %s %s", key.Type(), fp)
 		known, err := knownhosts.New(o.KnownHosts)
 		if err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
@@ -173,6 +190,7 @@ func dialClient(ctx context.Context, dial dialFunc, ep endpoint, o SSHOptions) (
 		}
 		kerr := known(hostname, remote, key)
 		if kerr == nil {
+			o.logf("主机密钥与 known_hosts 记录一致")
 			fingerprint = fp
 			return nil
 		}
@@ -181,6 +199,11 @@ func dialClient(ctx context.Context, dial dialFunc, ep endpoint, o SSHOptions) (
 			return kerr
 		}
 		changed := len(ke.Want) > 0
+		if changed {
+			o.logf("警告：主机密钥与 known_hosts 中的记录不同")
+		} else {
+			o.logf("未知主机，等待用户确认指纹")
+		}
 		if o.Interactor == nil {
 			return fmt.Errorf("host key %s not trusted (changed=%v)", fp, changed)
 		}
@@ -189,25 +212,39 @@ func dialClient(ctx context.Context, dial dialFunc, ep endpoint, o SSHOptions) (
 			return err
 		}
 		if !ok {
+			o.logf("用户拒绝了主机密钥")
 			return fmt.Errorf("host key %s rejected by user", fp)
 		}
 		if err := rememberHostKey(o.KnownHosts, hostname, key, changed); err != nil {
 			return err
 		}
+		o.logf("已接受主机密钥并写入 known_hosts")
 		fingerprint = fp
 		return nil
 	}
 
-	methods, err := authMethods(ctx, ep, o.Interactor)
+	methods, err := authMethods(ctx, ep, o)
 	if err != nil {
 		return nil, "", err
 	}
-	cfg := &ssh.ClientConfig{User: ep.user, Auth: methods, HostKeyCallback: hostKeyCB, Timeout: o.Timeout}
+	cfg := &ssh.ClientConfig{
+		User: ep.user, Auth: methods, HostKeyCallback: hostKeyCB, Timeout: o.Timeout,
+		BannerCallback: func(msg string) error {
+			for _, l := range strings.Split(strings.TrimRight(msg, "\r\n"), "\n") {
+				o.logf("服务器横幅：%s", strings.TrimRight(l, "\r"))
+			}
+			return nil
+		},
+	}
 	addr := ep.addr()
+	o.logf("连接 %s …", addr)
+	t0 := time.Now()
 	conn, err := dial(ctx, addr)
 	if err != nil {
+		o.logf("TCP 连接失败：%v", err)
 		return nil, "", fmt.Errorf("dial %s: %w", addr, err)
 	}
+	o.logf("TCP 已连接 %s（%.0f ms），开始 SSH 握手（用户 %s）", conn.RemoteAddr(), float64(time.Since(t0).Microseconds())/1000, ep.user)
 	// Auth prompts may take minutes (the user answers in the browser), so the
 	// handshake deadline is governed by ctx rather than a fixed timeout.
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
@@ -216,24 +253,33 @@ func dialClient(ctx context.Context, dial dialFunc, ep endpoint, o SSHOptions) (
 	if err != nil {
 		conn.Close()
 		if ctx.Err() != nil {
+			o.logf("已取消：%v", ctx.Err())
 			return nil, "", fmt.Errorf("connect cancelled: %w", ctx.Err())
 		}
+		o.logf("握手/认证失败：%v", err)
 		return nil, "", fmt.Errorf("ssh %s: %w", addr, err)
 	}
+	o.logf("认证成功，服务器版本 %s", strings.TrimSpace(string(c.ServerVersion())))
 	return ssh.NewClient(c, chans, reqs), fingerprint, nil
 }
 
 // authMethods builds the auth method list: key (inline PEM or identity file),
-// password, then keyboard-interactive relayed to the UI.
-func authMethods(ctx context.Context, ep endpoint, ia Interactor) ([]ssh.AuthMethod, error) {
+// password, then keyboard-interactive relayed to the UI. Each method logs when
+// the server actually tries it.
+func authMethods(ctx context.Context, ep endpoint, o SSHOptions) ([]ssh.AuthMethod, error) {
+	ia := o.Interactor
 	var methods []ssh.AuthMethod
+	var offered []string
 	pem := strings.TrimSpace(ep.privateKey)
+	keySource := "内联私钥"
 	if pem == "" && ep.identityFile != "" {
 		b, err := os.ReadFile(ep.identityFile)
 		if err != nil {
+			o.logf("读取私钥文件失败：%v", err)
 			return nil, fmt.Errorf("identity file: %w", err)
 		}
 		pem = strings.TrimSpace(string(b))
+		keySource = "私钥文件 " + ep.identityFile
 	}
 	if pem != "" {
 		var signer ssh.Signer
@@ -259,27 +305,43 @@ func authMethods(ctx context.Context, ep endpoint, ia Interactor) ([]ssh.AuthMet
 				}
 			}
 			if err != nil {
+				o.logf("私钥无法解析：%v", err)
 				return nil, fmt.Errorf("private key: %w", err)
 			}
 		}
-		methods = append(methods, ssh.PublicKeys(signer))
+		o.logf("准备公钥认证：%s（%s %s）", keySource, signer.PublicKey().Type(), ssh.FingerprintSHA256(signer.PublicKey()))
+		offered = append(offered, "publickey")
+		methods = append(methods, ssh.PublicKeysCallback(func() ([]ssh.Signer, error) {
+			o.logf("尝试公钥认证")
+			return []ssh.Signer{signer}, nil
+		}))
 	}
 	if ep.password != "" {
-		methods = append(methods, ssh.Password(ep.password))
+		offered = append(offered, "password")
+		methods = append(methods, ssh.PasswordCallback(func() (string, error) {
+			o.logf("尝试密码认证")
+			return ep.password, nil
+		}))
 	}
+	offered = append(offered, "keyboard-interactive")
+	o.logf("可用认证方式：%s", strings.Join(offered, ", "))
 	passwordUsed := false
 	methods = append(methods, ssh.KeyboardInteractive(func(name, instruction string, questions []string, echos []bool) ([]string, error) {
 		if len(questions) == 0 {
+			o.logf("服务器发起键盘交互认证（无提示）")
 			return nil, nil
 		}
+		o.logf("服务器发起键盘交互认证：%d 个提示", len(questions))
 		// A lone password question is answered with the stored password first.
 		if ep.password != "" && !passwordUsed && len(questions) == 1 && strings.Contains(strings.ToLower(questions[0]), "password") {
 			passwordUsed = true
+			o.logf("用保存的密码回答密码提示")
 			return []string{ep.password}, nil
 		}
 		if ia == nil {
 			return nil, errors.New("interactive authentication required but no UI attached")
 		}
+		o.logf("等待用户在浏览器中回答提示")
 		prompts := make([]Prompt, len(questions))
 		for i, q := range questions {
 			prompts[i] = Prompt{Text: q, Echo: echos[i]}

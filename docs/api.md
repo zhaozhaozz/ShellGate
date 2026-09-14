@@ -77,8 +77,10 @@ can be edited; the target is owned by ssh_config.
     {"challenge": {"attempt_id": "att_...", "type": "hostkey", "fingerprint": "SHA256:...", "key_type": "ssh-ed25519", "host": "1.2.3.4:22", "changed": false}}
     {"challenge": {"attempt_id": "att_...", "type": "prompt", "instruction": "...", "prompts": [{"text": "Verification code: ", "echo": false}]}}
     ```
-  - `4xx {"error"}` on failure (auth failed, host key changed and refused, dial error).
+  - `4xx {"error", "code": "connect_failed", "attempt_id"}` on failure (auth failed, host key changed and refused, dial error); `attempt_id` lets the client fetch the connect log of the failed attempt.
 - `POST /api/connect-attempts/{attempt_id}` body: `{accept_hostkey: true}` or `{answers: ["..."]}` or `{cancel: true}` → same response shape as above (may chain into another challenge).
+  - The first request returns `{"pending": true, "attempt_id"}` after about a second when the connect is still in progress; keep calling `POST /api/connect-attempts/{attempt_id}` with `{}` to wait (each call waits up to 60 s).
+- `GET /api/connect-attempts/{attempt_id}/log?after=N` → `{"lines": ["[+0.01s] 连接 host:22 …", ...], "next": M, "done": bool, "error": "<final error, when failed>"}` — the verbose connect log (dial, server version, host key check, authentication methods tried, jump hops, PTY/shell). Poll with `after=next` while the attempt runs; finished attempts stay readable for five minutes, so the log can be fetched after an error response too.
 
 Quick local shell without a saved connection: `POST /api/sessions` body `{name?, kind:"local", local:{shell,dir,env}}` → `{"session"}`.
 

@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { post } from "../api";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { get, post } from "../api";
 import type { Challenge, ConnectResult, Credential, Session } from "../types";
 import { errMsg } from "../util";
 import { Modal } from "./Modal";
@@ -14,10 +14,16 @@ export interface ConnectFlowProps {
   onCancel: () => void;
 }
 
+interface ConnectLog { lines: string[]; next: number; done: boolean; error?: string }
+
+const LOG_POLL_MS = 400;
+
 // ConnectFlow drives the in-app authentication loop: optionally collect the
 // SSH credential in the trusted UI, send the connect request, then answer
 // every challenge the server raises (host key confirmation, keyboard-
 // interactive prompts such as MFA) until a session is returned or it fails.
+// While an SSH attempt runs, the server's verbose connect log is polled and
+// shown so the user can see where a slow or failing connection is stuck.
 export function ConnectFlow({ title, askCredential, begin, onDone, onCancel }: ConnectFlowProps) {
   const [step, setStep] = useState<"credential" | "working" | "challenge" | "error">(askCredential ? "credential" : "working");
   const [challenge, setChallenge] = useState<Challenge | null>(null);
@@ -26,24 +32,96 @@ export function ConnectFlow({ title, askCredential, begin, onDone, onCancel }: C
   const [privateKey, setPrivateKey] = useState("");
   const [passphrase, setPassphrase] = useState("");
   const [answers, setAnswers] = useState<string[]>([]);
+  const [log, setLog] = useState<string[]>([]);
+  const [attemptId, setAttemptId] = useState<string | null>(null);
   const started = useRef(false);
+  const lastCred = useRef<Credential | undefined>(undefined);
+  // Log polling state lives in refs so the timer callbacks never see stale values.
+  const attemptRef = useRef<string | null>(null);
+  const logNext = useRef(0);
+  const logTimer = useRef<number | undefined>(undefined);
+  const logDone = useRef(false);
+  const closed = useRef(false);
+  const preRef = useRef<HTMLPreElement | null>(null);
 
-  const handle = (p: Promise<ConnectResult>) => {
+  const stopLogPolling = useCallback(() => {
+    if (logTimer.current) { clearTimeout(logTimer.current); logTimer.current = undefined; }
+  }, []);
+
+  // fetchLog appends any new log lines of the current attempt; returns whether the attempt is finished.
+  const fetchLog = useCallback(async (): Promise<boolean> => {
+    const id = attemptRef.current;
+    if (!id) return true;
+    try {
+      const r = await get<ConnectLog>(`/api/connect-attempts/${encodeURIComponent(id)}/log?after=${logNext.current}`);
+      if (closed.current) return true;
+      if (r.lines.length > 0) setLog((xs) => [...xs, ...r.lines]);
+      logNext.current = r.next;
+      if (r.done) logDone.current = true;
+      return r.done;
+    } catch {
+      return false; // transient; keep polling while the attempt is alive
+    }
+  }, []);
+
+  const pollLog = useCallback(() => {
+    stopLogPolling();
+    const tick = async () => {
+      if (closed.current) return;
+      const done = await fetchLog();
+      if (closed.current || done) return;
+      logTimer.current = window.setTimeout(tick, LOG_POLL_MS);
+    };
+    void tick();
+  }, [fetchLog, stopLogPolling]);
+
+  // trackAttempt starts (or continues) log polling for the attempt id found in a response.
+  const trackAttempt = useCallback((id: string) => {
+    if (attemptRef.current === id) return;
+    attemptRef.current = id;
+    logNext.current = 0;
+    logDone.current = false;
+    setLog([]);
+    setAttemptId(id);
+    pollLog();
+  }, [pollLog]);
+
+  const handle = useCallback((p: Promise<ConnectResult>) => {
     setStep("working");
-    p.then((r) => {
-      if (r.session) { onDone(r.session); return; }
-      // The server answers "pending" when the connect is still in progress
-      // after its long-poll window; keep waiting on the same attempt.
+    p.then(async (r) => {
+      if (closed.current) return;
+      if (r.attempt_id) trackAttempt(r.attempt_id);
+      if (r.session) {
+        // Pull the final lines (PTY/shell messages) before handing over.
+        stopLogPolling();
+        await fetchLog();
+        if (!closed.current) onDone(r.session);
+        return;
+      }
+      // The server answers "pending" while the connect is still in progress;
+      // keep waiting on the same attempt.
       if (r.pending && r.attempt_id) { handle(post<ConnectResult>(`/api/connect-attempts/${encodeURIComponent(r.attempt_id)}`, {})); return; }
       if (r.challenge) {
+        if (r.challenge.attempt_id) trackAttempt(r.challenge.attempt_id);
         setChallenge(r.challenge);
         setAnswers(r.challenge.type === "prompt" ? r.challenge.prompts.map(() => "") : []);
         setStep("challenge");
         return;
       }
       setErr("服务端返回了未知结果"); setStep("error");
-    }).catch((e) => { setErr(errMsg(e)); setStep("error"); });
-  };
+    }).catch(async (e) => {
+      // A failed connect still reports its attempt id so the log can be shown.
+      const failedId = (e as { body?: { attempt_id?: string } }).body?.attempt_id;
+      if (failedId) trackAttempt(failedId);
+      if (closed.current) return;
+      // Finished attempts stay readable, so the failure reason lands in the log too.
+      stopLogPolling();
+      await fetchLog();
+      if (closed.current) return;
+      setErr(errMsg(e)); setStep("error");
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [trackAttempt, fetchLog, stopLogPolling, onDone]);
 
   useEffect(() => {
     if (askCredential || started.current) return;
@@ -52,23 +130,54 @@ export function ConnectFlow({ title, askCredential, begin, onDone, onCancel }: C
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => () => { closed.current = true; stopLogPolling(); }, [stopLogPolling]);
+
+  // Keep the newest log line in view.
+  useEffect(() => {
+    const el = preRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [log, step]);
+
   const submitCredential = (e: React.FormEvent) => {
     e.preventDefault();
     const cred: Credential = askCredential === "password" ? { password } : { private_key: privateKey, passphrase: passphrase || undefined };
+    lastCred.current = cred;
     handle(begin(cred));
   };
   const answer = (body: unknown) => {
     if (!challenge) return;
     handle(post<ConnectResult>(`/api/connect-attempts/${encodeURIComponent(challenge.attempt_id)}`, body));
   };
+  const finish = (cb: () => void) => { closed.current = true; stopLogPolling(); cb(); };
   const cancelAttempt = () => {
-    if (challenge) post(`/api/connect-attempts/${encodeURIComponent(challenge.attempt_id)}`, { cancel: true }).catch(() => {});
-    onCancel();
+    const id = challenge?.attempt_id ?? attemptRef.current;
+    if (id) post(`/api/connect-attempts/${encodeURIComponent(id)}`, { cancel: true }).catch(() => {});
+    finish(onCancel);
   };
+  // retry restarts the whole flow with the credential collected earlier (if any).
+  const retry = () => {
+    stopLogPolling();
+    attemptRef.current = null;
+    logNext.current = 0;
+    logDone.current = false;
+    setLog([]);
+    setAttemptId(null);
+    setChallenge(null);
+    setErr("");
+    handle(begin(lastCred.current));
+  };
+
+  // Only SSH connects produce an attempt id; local shells show no log panel.
+  const logPanel = attemptId ? (
+    <div className="connlog-wrap">
+      <div className="connlog-title">连接日志<span className="note mono"> · {attemptId}</span></div>
+      <pre className="connlog" ref={preRef}>{log.length > 0 ? log.join("\n") : "等待日志…"}</pre>
+    </div>
+  ) : null;
 
   if (step === "credential") {
     return (
-      <Modal title={title} onClose={onCancel}>
+      <Modal title={title} onClose={() => finish(onCancel)}>
         <form onSubmit={submitCredential}>
           <p className="note">凭据只在本服务内用于建立连接，不会交给 Agent。</p>
           {askCredential === "password" ? (
@@ -80,7 +189,7 @@ export function ConnectFlow({ title, askCredential, begin, onDone, onCancel }: C
             </>
           )}
           <div className="modal-foot" style={{ padding: "8px 0 0" }}>
-            <button type="button" className="btn" onClick={onCancel}>取消</button>
+            <button type="button" className="btn" onClick={() => finish(onCancel)}>取消</button>
             <button type="submit" className="btn primary" disabled={askCredential === "password" ? !password : !privateKey}>连接</button>
           </div>
         </form>
@@ -88,12 +197,21 @@ export function ConnectFlow({ title, askCredential, begin, onDone, onCancel }: C
     );
   }
   if (step === "working") {
-    return <Modal title={title} onClose={cancelAttempt}><div className="empty">正在连接…</div></Modal>;
+    return (
+      <Modal title={title} onClose={cancelAttempt}>
+        <div className="connecting"><span className="spinner" aria-hidden="true" />正在连接…</div>
+        {logPanel}
+      </Modal>
+    );
   }
   if (step === "error") {
     return (
-      <Modal title={title} onClose={onCancel} foot={<button className="btn" onClick={onCancel}>关闭</button>}>
+      <Modal title={title} onClose={() => finish(onCancel)} foot={<>
+        <button className="btn" onClick={() => finish(onCancel)}>关闭</button>
+        <button className="btn primary" onClick={retry}>重试</button>
+      </>}>
         <div className="err">{err}</div>
+        {logPanel}
       </Modal>
     );
   }
@@ -110,6 +228,7 @@ export function ConnectFlow({ title, askCredential, begin, onDone, onCancel }: C
           <dt>密钥类型</dt><dd className="mono">{challenge.key_type}</dd>
           <dt>指纹</dt><dd className="mono">{challenge.fingerprint}</dd>
         </dl>
+        {logPanel}
       </Modal>
     );
   }
@@ -130,6 +249,7 @@ export function ConnectFlow({ title, askCredential, begin, onDone, onCancel }: C
             <button type="submit" className="btn primary">提交</button>
           </div>
         </form>
+        {logPanel}
       </Modal>
     );
   }

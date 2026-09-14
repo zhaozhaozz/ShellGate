@@ -70,6 +70,7 @@ func New(svc *service.Service, mcpHandler http.Handler, static fs.FS, logger *sl
 	human.HandleFunc("GET /ssh-config/hosts", a.sshConfigHosts)
 	human.HandleFunc("POST /ssh-config/sync", a.sshConfigSync)
 	human.HandleFunc("POST /connect-attempts/{id}", a.answerAttempt)
+	human.HandleFunc("GET /connect-attempts/{id}/log", a.attemptLog)
 	human.HandleFunc("GET /sessions", a.listSessions)
 	human.HandleFunc("POST /sessions", a.openLocal)
 	human.HandleFunc("GET /sessions/{id}", a.getSession)
@@ -129,7 +130,11 @@ func writeErr(w http.ResponseWriter, err error) {
 	var se *service.Error
 	switch {
 	case errors.As(err, &se):
-		writeJSON(w, se.Status, map[string]any{"error": se.Message, "code": se.Code})
+		body := map[string]any{"error": se.Message, "code": se.Code}
+		for k, v := range se.Fields {
+			body[k] = v
+		}
+		writeJSON(w, se.Status, body)
 	case errors.Is(err, service.ErrNotFound), errors.Is(err, store.ErrNotFound):
 		writeJSON(w, 404, map[string]any{"error": "not found", "code": "not_found"})
 	default:
@@ -435,6 +440,15 @@ func (a *API) openFromConnection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := a.svc.OpenFromConnection(r.PathValue("id"), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, res)
+}
+
+func (a *API) attemptLog(w http.ResponseWriter, r *http.Request) {
+	res, err := a.svc.AttemptLogSince(r.PathValue("id"), queryInt(r, "after", 0))
 	if err != nil {
 		writeErr(w, err)
 		return

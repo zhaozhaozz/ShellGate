@@ -22,11 +22,13 @@ import (
 	"github.com/self/shellgate/internal/store"
 )
 
-// Error carries a machine code for the HTTP layer.
+// Error carries a machine code for the HTTP layer. Fields are merged into
+// the JSON error body (e.g. the attempt id of a failed connect).
 type Error struct {
 	Code    string
 	Status  int
 	Message string
+	Fields  map[string]any
 }
 
 func (e *Error) Error() string { return e.Message }
