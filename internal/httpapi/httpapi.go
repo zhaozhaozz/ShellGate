@@ -952,6 +952,8 @@ func spaHandler(static fs.FS) http.Handler {
 			f.Close()
 			if strings.HasPrefix(p, "assets/") {
 				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			} else if strings.HasPrefix(p, "fonts/") {
+				w.Header().Set("Cache-Control", "public, max-age=604800")
 			} else {
 				w.Header().Set("Cache-Control", "no-cache")
 			}

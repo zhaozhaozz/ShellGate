@@ -1,3 +1,10 @@
+/* MesloLGS NF (Nerd Font patched Meslo, Apache 2.0) bundled for the terminal so
+   powerlevel10k / Nerd Font glyphs render without a client-side install. */
+@font-face { font-family: "MesloLGS NF"; src: url("/fonts/MesloLGSNF-regular.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: block; }
+@font-face { font-family: "MesloLGS NF"; src: url("/fonts/MesloLGSNF-bold.woff2") format("woff2"); font-weight: 700; font-style: normal; font-display: block; }
+@font-face { font-family: "MesloLGS NF"; src: url("/fonts/MesloLGSNF-italic.woff2") format("woff2"); font-weight: 400; font-style: italic; font-display: block; }
+@font-face { font-family: "MesloLGS NF"; src: url("/fonts/MesloLGSNF-bolditalic.woff2") format("woff2"); font-weight: 700; font-style: italic; font-display: block; }
+
 :root {
   --ink: #14213d;
   --ink-2: #3b4a6b;

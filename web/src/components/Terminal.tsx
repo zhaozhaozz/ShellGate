@@ -45,14 +45,12 @@ export function Terminal({ sessionId, session, onSession, onOp, onNotice, onTake
       cursorBlink: true,
       scrollback: 5000,
       fontSize: 13,
-      fontFamily: 'ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace',
+      fontFamily: '"MesloLGS NF", ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace',
       theme: { background: "#0d1321", foreground: "#d6deeb", cursor: "#f2c14e", selectionBackground: "rgba(242,193,78,0.35)" },
       allowProposedApi: true,
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
-    term.open(host);
-    fit.fit();
     termRef.current = term;
     fitRef.current = fit;
 
@@ -107,7 +105,19 @@ export function Terminal({ sessionId, session, onSession, onOp, onNotice, onTake
       };
       ws.onerror = () => { /* onclose follows */ };
     };
-    connect();
+    // Open the terminal only once the bundled MesloLGS NF is available: xterm
+    // measures the cell size at open, so a late font swap would misalign the
+    // grid. After a short wait fall back to the system monospace font.
+    const fontReady = Promise.race([
+      document.fonts.load('13px "MesloLGS NF"').catch(() => undefined),
+      new Promise<void>((resolve) => setTimeout(resolve, 3000)),
+    ]);
+    fontReady.then(() => {
+      if (closed) return;
+      term.open(host);
+      try { fit.fit(); } catch { /* container hidden */ }
+      connect();
+    });
 
     const dataSub = term.onData((data) => {
       const s = sessionRef.current;
