@@ -141,6 +141,13 @@ if command -v sshd >/dev/null || [ -x /usr/sbin/sshd ]; then
   check "agent exec over upstream ssh" "$(SHELLGATE_URL=$B SHELLGATE_TOKEN=$UTOK $S exec 'echo $SSH_CONNECTION | cut -d" " -f4' 2>/dev/null)" "$UPPORT"
   check "known host reopens without challenge" "$(human -d '{"name":"up2"}' "$B/api/connections/$CID/sessions" | jq "bool(d.get('session')) and not d.get('challenge')")" True
 
+  # copy a connection: the saved credential is copied server-side, alias/host key are not
+  DUP=$(human -d "{\"name\":\"upstream-copy\",\"kind\":\"ssh\",\"ssh\":{\"host\":\"127.0.0.1\",\"port\":$UPPORT,\"user\":\"${USER:-test}\",\"auth_method\":\"key\"},\"copy_credential\":true}" "$B/api/connections/$CID/duplicate")
+  check "copy keeps credential, no alias" "$(echo "$DUP" | jq "(d['name'], d['has_credential'], (d.get('ssh') or {}).get('alias',''), (d.get('ssh') or {}).get('host_key',''))")" "('upstream-copy', True, '', '')"
+  DUPID=$(echo "$DUP" | jq "d['id']")
+  check "copy opens with the copied key" "$(human -d '{"name":"up-copy"}' "$B/api/connections/$DUPID/sessions" | jq "(d.get('session') or {}).get('state')")" running
+  check "copy without credential flag has none" "$(human -d "{\"name\":\"bare-copy\",\"kind\":\"ssh\",\"ssh\":{\"host\":\"127.0.0.1\",\"port\":$UPPORT,\"user\":\"x\"},\"copy_credential\":false}" "$B/api/connections/$CID/duplicate" | jq "d['has_credential']")" False
+
   # ssh_config auto-sync: Include + Host * defaults + identity file + ProxyJump + unsupported ProxyCommand
   L=$(human "$B/api/ssh-config/hosts")
   check "ssh_config hosts listed" "$(echo "$L" | jq "[h['alias'] for h in d['hosts']]")" "['smoke-up', 'smoke-jump', 'smoke-cmd']"
@@ -152,6 +159,9 @@ if command -v sshd >/dev/null || [ -x /usr/sbin/sshd ]; then
   UPC=$(echo "$CL" | jq "[c['id'] for c in d if c['name']=='smoke-up'][0]")
   JC=$(echo "$CL" | jq "[c['id'] for c in d if c['name']=='smoke-jump'][0]")
   check "synced connection cannot be deleted" "$(curl -s -b "$CJ" -X DELETE -o /dev/null -w '%{http_code}' "$B/api/connections/$UPC")" 409
+  SC=$(human -d "{\"name\":\"smoke-up-copy\",\"kind\":\"ssh\",\"ssh\":{\"host\":\"127.0.0.1\",\"port\":$UPPORT,\"user\":\"${USER:-test}\",\"auth_method\":\"key\",\"identity_file\":\"$PWD/$DIR/key\"}}" "$B/api/connections/$UPC/duplicate")
+  check "copy of synced host is editable" "$(echo "$SC" | jq "(d.get('ssh') or {}).get('alias','')")" ""
+  check "copy of synced host can be deleted" "$(curl -s -b "$CJ" -X DELETE -o /dev/null -w '%{http_code}' "$B/api/connections/$(echo "$SC" | jq "d['id']")")" 204
   check "open synced host directly (known key, no prompt)" "$(human -d '{"name":"up-sync"}' "$B/api/connections/$UPC/sessions" | jq "(d.get('session') or {}).get('state')")" running
   RJ=$(human -d '{"name":"up-jump"}' "$B/api/connections/$JC/sessions")
   check "open host through ProxyJump" "$(echo "$RJ" | jq "(d.get('session') or {}).get('state')")" running

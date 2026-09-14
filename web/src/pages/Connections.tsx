@@ -17,6 +17,7 @@ export function Connections() {
   const [items, setItems] = useState<Connection[]>([]);
   const [err, setErr] = useState("");
   const [editing, setEditing] = useState<Connection | null | "new">(null);
+  const [copying, setCopying] = useState<Connection | null>(null);
   const [opening, setOpening] = useState<Connection | null>(null);
   const [listing, setListing] = useState<SSHConfigListing | null>(null);
   const [syncing, setSyncing] = useState(false);
@@ -91,6 +92,7 @@ export function Connections() {
                     <td className="actions">
                       <button className="btn sm primary" onClick={() => setOpening(c)}>打开会话</button>
                       <button className="btn sm" onClick={() => setEditing(c)}>{synced ? "凭据" : "编辑"}</button>
+                      <button className="btn sm" onClick={() => setCopying(c)} title="以此连接为模板新建一个可修改的连接">复制</button>
                       <button className="btn sm danger" onClick={() => remove(c)} disabled={synced} title={synced ? "由 ssh_config 自动同步，请在配置文件中删除" : undefined}>删除</button>
                     </td>
                   </tr>
@@ -101,6 +103,7 @@ export function Connections() {
         </div>
       )}
       {editing && <ConnectionDialog conn={editing === "new" ? null : editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
+      {copying && <ConnectionDialog conn={null} copyFrom={copying} onClose={() => setCopying(null)} onSaved={() => { setCopying(null); toast("已复制"); load(); }} />}
       {opening && (
         <ConnectFlow
           title={`打开会话：${opening.name}`}
@@ -114,25 +117,28 @@ export function Connections() {
   );
 }
 
-function ConnectionDialog({ conn, onClose, onSaved }: { conn: Connection | null; onClose: () => void; onSaved: () => void }) {
+function ConnectionDialog({ conn, copyFrom, onClose, onSaved }: { conn: Connection | null; copyFrom?: Connection; onClose: () => void; onSaved: () => void }) {
   // Connections synced from ssh_config keep their target read-only here; the
-  // dialog only manages the saved credential for them.
+  // dialog only manages the saved credential for them. A copy (copyFrom) is
+  // prefilled from its source but is a new, fully editable connection.
   const synced = !!conn?.ssh?.alias;
-  const [name, setName] = useState(conn?.name ?? "");
-  const [kind, setKind] = useState<"local" | "ssh">(conn?.kind ?? "ssh");
-  const [shell, setShell] = useState(conn?.local?.shell ?? "");
-  const [dir, setDir] = useState(conn?.local?.dir ?? "");
-  const [env, setEnv] = useState(envToLines(conn?.local?.env));
-  const [host, setHost] = useState(conn?.ssh?.host ?? "");
-  const [port, setPort] = useState(String(conn?.ssh?.port ?? 22));
-  const [user, setUser] = useState(conn?.ssh?.user ?? "");
-  const [auth, setAuth] = useState(conn?.ssh?.auth_method ?? "password");
-  const [identityFile, setIdentityFile] = useState(conn?.ssh?.identity_file ?? "");
-  const [proxyJump, setProxyJump] = useState(conn?.ssh?.proxy_jump ?? "");
+  const src = conn ?? copyFrom ?? null;
+  const [name, setName] = useState(conn ? conn.name : copyFrom ? `${copyFrom.name}-copy` : "");
+  const [kind, setKind] = useState<"local" | "ssh">(src?.kind ?? "ssh");
+  const [shell, setShell] = useState(src?.local?.shell ?? "");
+  const [dir, setDir] = useState(src?.local?.dir ?? "");
+  const [env, setEnv] = useState(envToLines(src?.local?.env));
+  const [host, setHost] = useState(src?.ssh?.host ?? "");
+  const [port, setPort] = useState(String(src?.ssh?.port ?? 22));
+  const [user, setUser] = useState(src?.ssh?.user ?? "");
+  const [auth, setAuth] = useState(src?.ssh?.auth_method ?? "password");
+  const [identityFile, setIdentityFile] = useState(src?.ssh?.identity_file ?? "");
+  const [proxyJump, setProxyJump] = useState(src?.ssh?.proxy_jump ?? "");
   const [password, setPassword] = useState("");
   const [privateKey, setPrivateKey] = useState("");
   const [passphrase, setPassphrase] = useState("");
-  const [save, setSave] = useState(conn?.has_credential ?? false);
+  const [save, setSave] = useState(src?.has_credential ?? false);
+  const [copyCred, setCopyCred] = useState(!!copyFrom?.has_credential);
   const [clearCred, setClearCred] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -155,12 +161,13 @@ function ConnectionDialog({ conn, onClose, onSaved }: { conn: Connection | null;
         if (clearCred) body.clear_credential = true;
       }
       if (conn) await put(`/api/connections/${encodeURIComponent(conn.id)}`, body);
+      else if (copyFrom) await post(`/api/connections/${encodeURIComponent(copyFrom.id)}/duplicate`, { ...body, copy_credential: copyCred });
       else await post("/api/connections", body);
       onSaved();
     } catch (x) { setErr(errMsg(x)); } finally { setBusy(false); }
   };
 
-  const title = !conn ? "新建连接" : synced ? `凭据：${conn.name}` : `编辑连接：${conn.name}`;
+  const title = copyFrom ? `复制连接：${copyFrom.name}` : !conn ? "新建连接" : synced ? `凭据：${conn.name}` : `编辑连接：${conn.name}`;
   return (
     <Modal title={title} onClose={onClose} foot={<>
       <button className="btn" onClick={onClose}>取消</button>
@@ -168,6 +175,11 @@ function ConnectionDialog({ conn, onClose, onSaved }: { conn: Connection | null;
     </>}>
       <form id="conn-form" onSubmit={submit}>
         {synced && <div className="field"><span className="hint">目标信息来自 ssh_config，自动同步；这里只能保存或清除凭据。</span></div>}
+        {copyFrom && <div className="field"><span className="hint">已按「{copyFrom.name}」预填，修改后保存为一个新的连接{copyFrom.ssh?.alias ? "（不再与 ssh_config 绑定）" : ""}。</span></div>}
+        {copyFrom?.has_credential && kind === "ssh" && (
+          <div className="field"><label className="inline" style={{ fontWeight: 600 }}><input type="checkbox" checked={copyCred} onChange={(e) => setCopyCred(e.target.checked)} /> 复制原连接已保存的凭据</label>
+            <span className="hint">凭据在服务端直接复制，不会经过浏览器；下方新填写的凭据优先。</span></div>
+        )}
         <div className="field"><label>名称</label><input type="text" value={name} onChange={(e) => setName(e.target.value)} autoFocus={!synced} disabled={synced} /></div>
         <div className="field">
           <label>类型</label>

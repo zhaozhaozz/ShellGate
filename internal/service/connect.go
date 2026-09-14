@@ -199,6 +199,46 @@ func (s *Service) UpdateConnection(id string, in ConnectionInput) (model.Connect
 	return s.GetConnection(c.ID)
 }
 
+// DuplicateConnection creates a new connection from the caller's edited copy
+// of an existing one. The source's sealed credential can be carried over
+// server-side (it never reaches the browser); the ssh_config alias and the
+// accepted host key are not copied, so the copy is an ordinary editable
+// connection even when the source is synced.
+func (s *Service) DuplicateConnection(srcID string, in ConnectionInput, copyCredential bool) (model.Connection, error) {
+	src, err := s.GetConnection(srcID)
+	if err != nil {
+		return src, err
+	}
+	if err := in.validate(); err != nil {
+		return model.Connection{}, err
+	}
+	if in.SSH != nil {
+		in.SSH.Alias = ""
+		in.SSH.HostKey = ""
+	}
+	now := time.Now()
+	c := model.Connection{ID: secret.RandomID("con_"), Name: in.Name, Kind: in.Kind, Local: in.Local, SSH: in.SSH, CreatedAt: now, UpdatedAt: now}
+	var cred []byte
+	if in.SaveCredential && in.Credential != nil {
+		cred, err = s.sealCredential(*in.Credential)
+		if err != nil {
+			return c, err
+		}
+	}
+	if cred == nil && copyCredential && src.HasCredential {
+		cred, err = s.store.GetCredential(src.ID)
+		if err != nil {
+			return c, err
+		}
+	}
+	if err := s.store.PutConnection(c, cred); err != nil {
+		return c, err
+	}
+	s.Audit(model.AuditEvent{Type: "connection.copy", Agent: "human", Detail: map[string]any{"id": c.ID, "name": c.Name, "source": src.ID, "copied_credential": cred != nil && !(in.SaveCredential && in.Credential != nil)}})
+	s.publish(Event{Kind: "connection", ID: c.ID})
+	return s.GetConnection(c.ID)
+}
+
 func (s *Service) DeleteConnection(id string) error {
 	c, err := s.GetConnection(id)
 	if err != nil {

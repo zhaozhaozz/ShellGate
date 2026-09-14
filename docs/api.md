@@ -24,6 +24,7 @@ Types are defined in `internal/model/model.go`; the JSON tags there are the wire
 - `POST /api/connections` body: `{name, kind, local?, ssh?, credential?: {password, private_key, passphrase}, save_credential: bool}` → `Connection`
 - `PUT /api/connections/{id}` same body (credential omitted = keep; `clear_credential: true` removes) → `Connection`
 - `DELETE /api/connections/{id}`
+- `POST /api/connections/{id}/duplicate` body: the create body plus `copy_credential: bool` → `Connection` (201). Creates a new connection from the edited copy; with `copy_credential` and no new credential in the body, the source's saved credential is copied server-side. `ssh.alias` and `ssh.host_key` are never carried over, so a copy of a synced host is an ordinary editable connection.
 
 `SSHConfig` fields: `host, port, user, auth_method ("password"|"key"), host_key, identity_file, proxy_jump, alias`.
 `identity_file` is a private-key path on the ShellGate host, read at connect time (never returned); when set, no credential

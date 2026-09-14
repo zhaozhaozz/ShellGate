@@ -58,6 +58,7 @@ func New(svc *service.Service, mcpHandler http.Handler, static fs.FS, logger *sl
 	human.HandleFunc("POST /connections", a.createConnection)
 	human.HandleFunc("PUT /connections/{id}", a.updateConnection)
 	human.HandleFunc("DELETE /connections/{id}", a.deleteConnection)
+	human.HandleFunc("POST /connections/{id}/duplicate", a.duplicateConnection)
 	human.HandleFunc("POST /connections/{id}/sessions", a.openFromConnection)
 	human.HandleFunc("GET /ssh-config/hosts", a.sshConfigHosts)
 	human.HandleFunc("POST /ssh-config/sync", a.sshConfigSync)
@@ -291,6 +292,23 @@ func (a *API) updateConnection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, c)
+}
+
+func (a *API) duplicateConnection(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		service.ConnectionInput
+		CopyCredential bool `json:"copy_credential"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	c, err := a.svc.DuplicateConnection(r.PathValue("id"), in.ConnectionInput, in.CopyCredential)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 201, c)
 }
 
 func (a *API) deleteConnection(w http.ResponseWriter, r *http.Request) {
