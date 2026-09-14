@@ -419,6 +419,14 @@ func (s *Store) ListGrants(sessionID string) ([]model.Grant, error) {
 	return out, rows.Err()
 }
 
+// UpdateGrant rewrites the editable fields of a grant.
+func (s *Store) UpdateGrant(g model.Grant) error {
+	caps, _ := json.Marshal(g.Capabilities)
+	_, err := s.db.Exec(`UPDATE grants SET agent_name=?, capabilities=?, require_approval=?, note=?, ssh_public_key=?, expires_at=? WHERE id=?`,
+		g.AgentName, string(caps), g.RequireApproval, g.Note, g.SSHPublicKey, tsp(g.ExpiresAt), g.ID)
+	return err
+}
+
 func (s *Store) RevokeGrant(id string, at time.Time) error {
 	_, err := s.db.Exec(`UPDATE grants SET revoked_at=? WHERE id=? AND revoked_at IS NULL`, ts(at), id)
 	return err

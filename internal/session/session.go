@@ -55,6 +55,7 @@ type Session struct {
 	id, name       string
 	connID         string
 	connName       string
+	shellUser      string
 	kind           model.SessionKind
 	target         string
 	state          model.SessionState
@@ -91,6 +92,7 @@ type Session struct {
 
 type Params struct {
 	ID, Name, ConnectionID, ConnectionName string
+	ShellUser                              string
 	Kind                                   model.SessionKind
 	Local                                  *model.LocalConfig // ad-hoc local shell settings, reused on reconnect
 	Cols, Rows                             int
@@ -113,7 +115,7 @@ func New(p Params) *Session {
 		p.Limits.OpOutputBytes = 256 << 10
 	}
 	return &Session{
-		id: p.ID, name: p.Name, connID: p.ConnectionID, connName: p.ConnectionName, kind: p.Kind,
+		id: p.ID, name: p.Name, connID: p.ConnectionID, connName: p.ConnectionName, shellUser: p.ShellUser, kind: p.Kind,
 		state: model.SessionStarting, createdAt: time.Now(), ring: term.NewRing(p.Limits.RingBytes),
 		cols: p.Cols, rows: p.Rows, controller: model.ControlHuman, mode: model.ModeCommand, integration: "pending",
 		ops: map[string]*op{}, humanSinks: map[chan []byte]struct{}{}, sink: p.Sink, limits: p.Limits,
@@ -136,7 +138,7 @@ func (s *Session) View() model.Session {
 
 func (s *Session) viewLocked() model.Session {
 	v := model.Session{
-		ID: s.id, Name: s.name, ConnectionID: s.connID, ConnectionName: s.connName, Kind: s.kind, Target: s.target,
+		ID: s.id, Name: s.name, ConnectionID: s.connID, ConnectionName: s.connName, ShellUser: s.shellUser, Kind: s.kind, Target: s.target,
 		State: s.state, Error: s.lastErr, Controller: s.controller, Mode: s.mode, Sensitive: s.sensitive, Busy: s.busy,
 		QueuedOps: len(s.queue), Integration: s.integration, Cols: s.cols, Rows: s.rows, Viewers: s.viewers,
 		AgentViewers: s.agentViewers, CreatedAt: s.createdAt, EndedAt: s.endedAt,

@@ -19,7 +19,7 @@ sgsh connect http://host:8080 sg_XXXX     # saves ~/.config/sgsh/credentials.jso
 sgsh me                                   # your grant: capabilities, expiry; session: state, controller, mode
 ```
 
-`controller` tells you who owns input (`human` / `agent`); `mode` is `command` or `interactive`; `busy` means a foreground command has not returned to the prompt yet.
+`controller` tells you who owns input (`human` / `agent`); `mode` is `command` or `interactive`; `busy` means a foreground command has not returned to the prompt yet. Your capabilities and expiry can be changed by the human at any time; a `capability_missing` or `grant_expired` error means the grant was adjusted, not that the server is broken.
 
 ## 2. Run commands (command mode)
 

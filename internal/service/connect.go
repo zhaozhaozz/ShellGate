@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -351,10 +352,18 @@ type OpenInput struct {
 	Rows       int                `json:"rows"`
 }
 
-func (s *Service) newSession(id, name, connID, connName string, kind model.SessionKind, cols, rows int, local *model.LocalConfig) *session.Session {
+// localUser is the OS account the service (and therefore local shells) runs as.
+func localUser() string {
+	if u, err := user.Current(); err == nil && u.Username != "" {
+		return u.Username
+	}
+	return os.Getenv("USER")
+}
+
+func (s *Service) newSession(id, name, connID, connName string, kind model.SessionKind, cols, rows int, local *model.LocalConfig, shellUser string) *session.Session {
 	st := s.policy.Settings()
 	sess := session.New(session.Params{
-		ID: id, Name: name, ConnectionID: connID, ConnectionName: connName, Kind: kind, Cols: cols, Rows: rows, Local: local,
+		ID: id, Name: name, ConnectionID: connID, ConnectionName: connName, ShellUser: shellUser, Kind: kind, Cols: cols, Rows: rows, Local: local,
 		Limits: session.Limits{RingBytes: st.OutputBufferBytes, OpOutputBytes: st.OpOutputMaxBytes},
 		Sink:   sink{s}, ActiveGrants: s.activeGrantCount,
 	})
@@ -377,7 +386,7 @@ func (s *Service) OpenLocal(in OpenInput) (model.Session, error) {
 	if err != nil {
 		return model.Session{}, errf(400, "invalid", "start shell: %v", err)
 	}
-	sess := s.newSession(secret.RandomID("ses_"), name, "", "", model.KindLocal, in.Cols, in.Rows, in.Local)
+	sess := s.newSession(secret.RandomID("ses_"), name, "", "", model.KindLocal, in.Cols, in.Rows, in.Local, localUser())
 	sess.Attach(b)
 	s.Audit(model.AuditEvent{Type: "session.create", SessionID: sess.ID(), Agent: "human", Detail: map[string]any{"kind": "local", "shell": in.Local.Shell}})
 	return sess.View(), nil
@@ -401,13 +410,13 @@ func (s *Service) OpenFromConnection(connID string, in OpenInput) (ConnectResult
 		if err != nil {
 			return ConnectResult{}, errf(400, "invalid", "start shell: %v", err)
 		}
-		sess := s.newSession(secret.RandomID("ses_"), name, c.ID, c.Name, model.KindLocal, in.Cols, in.Rows, c.Local)
+		sess := s.newSession(secret.RandomID("ses_"), name, c.ID, c.Name, model.KindLocal, in.Cols, in.Rows, c.Local, localUser())
 		sess.Attach(b)
 		v := sess.View()
 		s.Audit(model.AuditEvent{Type: "session.create", SessionID: v.ID, Agent: "human", Detail: map[string]any{"kind": "local", "connection": c.ID}})
 		return ConnectResult{Session: &v}, nil
 	}
-	sess := s.newSession(secret.RandomID("ses_"), name, c.ID, c.Name, model.KindSSH, in.Cols, in.Rows, nil)
+	sess := s.newSession(secret.RandomID("ses_"), name, c.ID, c.Name, model.KindSSH, in.Cols, in.Rows, nil, c.SSH.User)
 	s.Audit(model.AuditEvent{Type: "session.create", SessionID: sess.ID(), Agent: "human", Detail: map[string]any{"kind": "ssh", "connection": c.ID, "target": fmt.Sprintf("%s@%s:%d", c.SSH.User, c.SSH.Host, c.SSH.Port)}})
 	return s.startSSHAttempt(sess, c, in.Credential)
 }

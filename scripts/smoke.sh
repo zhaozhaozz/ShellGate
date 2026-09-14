@@ -71,6 +71,19 @@ check "temp rule allows same command" "$($S exec 'sudo -n true' >/dev/null 2>&1;
 check "temp rule does not cover other command" "$($S exec --wait 1 'sudo -n id' >/dev/null 2>&1; echo $?)" 124
 human -d '{}' "$B/api/ops/$(pending)/cancel" >/dev/null
 
+# --- grants are editable after creation; defaults and ssh snippet
+G2=$(human -d "{\"session_id\":\"$SID\"}" "$B/api/grants")
+check "one-click grant gets defaults" "$(echo "$G2" | jq "(d['grant']['agent_name'].startswith('agent-'), sorted(d['grant']['capabilities']), d['grant'].get('expires_at'), d['ssh_user']==d['grant']['agent_name'])")" "(True, ['assist', 'exec', 'observe'], None, False)"
+check "ssh snippet uses the shell user" "$(echo "$G2" | jq "d['ssh_command'].split()[-1].split('@')[0] == '${USER:-test}' and d['ssh_user']=='${USER:-test}'")" True
+G2ID=$(echo "$G2" | jq "d['grant']['id']"); G2TOK=$(echo "$G2" | jq "d['token']")
+human -X PATCH -d '{"capabilities":["observe"],"agent_name":"renamed bot","expires_in":3600,"require_approval":true}' "$B/api/grants/$G2ID" >/dev/null
+check "grant update applied" "$(human "$B/api/grants/$G2ID" | jq "(d['agent_name'], d['capabilities'], d['require_approval'], d['expires_at'] is not None)")" "('renamed bot', ['observe'], True, True)"
+check "capability change hits the agent immediately" "$(SHELLGATE_URL=$B SHELLGATE_TOKEN=$G2TOK $S exec 'true' >/dev/null 2>&1; echo $?)" 1
+human -X PATCH -d '{"expires_in":0}' "$B/api/grants/$G2ID" >/dev/null
+check "expiry can be removed" "$(human "$B/api/grants/$G2ID" | jq "d.get('expires_at')")" None
+human -d '{}' "$B/api/grants/$G2ID/revoke" >/dev/null
+check "revoked grant rejects updates" "$(human -X PATCH -d '{"note":"x"}' -o /dev/null -w '%{http_code}' "$B/api/grants/$G2ID")" 409
+
 # --- takeover cancels queued work and blocks input
 bg "$DIR/exit2" $S exec --wait 15 'sleep 3; echo slow'; sleep 0.5
 $S exec --wait 1 'echo queued' >/dev/null 2>&1 || true

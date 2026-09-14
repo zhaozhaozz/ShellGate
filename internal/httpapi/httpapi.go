@@ -95,6 +95,7 @@ func New(svc *service.Service, mcpHandler http.Handler, static fs.FS, logger *sl
 	human.HandleFunc("GET /grants", a.listGrants)
 	human.HandleFunc("POST /grants", a.createGrant)
 	human.HandleFunc("GET /grants/{id}", a.getGrant)
+	human.HandleFunc("PATCH /grants/{id}", a.updateGrant)
 	human.HandleFunc("POST /grants/{id}/revoke", a.revokeGrant)
 	human.HandleFunc("DELETE /grants/{id}", a.deleteGrant)
 	human.HandleFunc("GET /policy/rules", a.listRules)
@@ -787,6 +788,20 @@ func (a *API) createGrant(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) getGrant(w http.ResponseWriter, r *http.Request) {
 	g, err := a.svc.GetGrant(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, g)
+}
+
+func (a *API) updateGrant(w http.ResponseWriter, r *http.Request) {
+	var in service.GrantUpdate
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	g, err := a.svc.UpdateGrant(r.PathValue("id"), in)
 	if err != nil {
 		writeErr(w, err)
 		return

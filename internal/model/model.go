@@ -162,7 +162,8 @@ type Session struct {
 	ConnectionID     string       `json:"connection_id,omitempty"`
 	ConnectionName   string       `json:"connection_name,omitempty"`
 	Kind             SessionKind  `json:"kind"`
-	Target           string       `json:"target"` // "bash @ localhost" or "user@host:port"
+	Target           string       `json:"target"`     // "bash @ localhost" or "user@host:port"
+	ShellUser        string       `json:"shell_user"` // OS user the shell runs as (local: service user; ssh: remote user)
 	State            SessionState `json:"state"`
 	Error            string       `json:"error,omitempty"` // last disconnect reason
 	Controller       Controller   `json:"controller"`

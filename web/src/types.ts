@@ -111,6 +111,7 @@ export interface Session {
   viewers: number;
   agent_viewers: number;
   active_grants: number;
+  shell_user?: string;
   created_at: string;
   ended_at?: string;
 }
@@ -160,8 +161,23 @@ export interface GrantCreated {
   grant: Grant;
   token: string;
   ticket: string;
+  cli_commands: string;
   mcp_config: Record<string, unknown>;
-  ssh_command: string;
+  mcp_url: string;
+  base_url: string;
+  ssh_command?: string;
+  ssh_user?: string;
+}
+export type GrantResult = GrantCreated;
+
+// Body of PATCH /api/grants/{id}; omitted fields stay unchanged.
+export interface GrantUpdate {
+  agent_name?: string;
+  capabilities?: Capability[];
+  require_approval?: boolean;
+  expires_in?: number;
+  note?: string;
+  ssh_public_key?: string;
 }
 
 export interface Rule {

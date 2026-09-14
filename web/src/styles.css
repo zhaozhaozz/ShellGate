@@ -344,3 +344,28 @@ table.subtbl td { padding: 6px 10px; }
 .connlog-wrap { margin-top: 12px; }
 .connlog-title { font-size: 12px; font-weight: 650; color: var(--ink-2); margin-bottom: 6px; }
 .connlog { background: var(--ink); color: #c9d2e6; border-radius: 8px; padding: 12px 14px; margin: 0; max-height: 220px; overflow-y: auto; font-family: var(--mono); font-size: 12px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* ---- grant editor (session sidebar + grants page) ---- */
+.grant-edit { border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; margin-bottom: 8px; background: var(--surface); }
+.grant-edit.dim { opacity: 0.7; }
+.grant-edit .who { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-weight: 600; }
+.grant-edit .who .name { cursor: text; }
+.grant-edit .who .pen { margin-left: 6px; font-size: 11px; color: var(--muted); font-weight: 400; }
+.grant-edit .who .name-input { font-weight: 600; padding: 2px 6px; width: 60%; }
+.grant-edit .caps { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 8px 0 6px; font-size: 12.5px; }
+.grant-edit .caps label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.grant-edit .exp { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; color: var(--ink-2); }
+.grant-edit .exp .lbl { color: var(--muted); }
+.grant-edit .exp select { width: auto; padding: 2px 6px; font-size: 12px; }
+.grant-edit .ops { display: flex; gap: 6px; margin-top: 8px; }
+.grant-edit.compact .caps { gap: 3px 10px; }
+
+/* ---- ticket v2: token + one tab per access method ---- */
+.ticket-v2 .ticket-token { display: flex; align-items: center; gap: 10px; background: var(--ink); color: #fff; border-radius: 10px; padding: 12px 14px; }
+.ticket-v2 .ticket-token .lbl { color: #aeb9d3; font-size: 12px; flex: none; }
+.ticket-v2 .ticket-token .token { flex: 1; min-width: 0; font-family: var(--mono); font-size: 13px; overflow-wrap: anywhere; color: #fff; }
+.ticket-v2 .ticket-token .btn { background: var(--amber); border-color: var(--amber); color: var(--ink); font-weight: 600; flex: none; }
+.ticket-v2 .warn { margin: 10px 0; }
+.ticket-v2 .ticket-pane .snippet { background: var(--ink); color: #fff; border-radius: 8px; padding: 12px 14px; font-family: var(--mono); font-size: 12.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 8px; max-height: 260px; overflow: auto; }
+.ticket-v2 .ticket-actions { display: flex; gap: 8px; margin-bottom: 8px; }
+.ticket-v2 .tips { color: var(--ink-2); font-size: 12.5px; margin: 0; line-height: 1.6; }

@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { del, get, post } from "../api";
-import { CapChips, Empty, GrantStatusBadge } from "../components/Bits";
+import { Empty } from "../components/Bits";
+import { GrantEditor } from "../components/GrantEditor";
 import { useToast } from "../components/Toast";
 import { useEvents } from "../events";
 import type { Grant, Session } from "../types";
-import { errMsg, fmtTime, remaining, timeAgo } from "../util";
+import { errMsg, fmtTime } from "../util";
 
 export function Grants() {
   const toast = useToast();
@@ -31,27 +32,19 @@ export function Grants() {
   return (
     <>
       <div className="page-head">
-        <div><h1>共享授权</h1><div className="sub">每条授权只针对一个会话和一个 Agent；撤销后所有接口立即停止接受该令牌。在会话页创建新授权。</div></div>
+        <div><h1>共享授权</h1><div className="sub">每条授权只针对一个会话和一个 Agent；能力、审批与有效期可随时修改，撤销后所有接口立即停止接受该令牌。在会话页创建新授权。</div></div>
       </div>
       {err && <div className="err">{err}</div>}
       {items.length === 0 ? <Empty title="还没有授权">打开一个会话，在右侧「共享授权」中创建。</Empty> : (
         <div className="tbl-wrap">
           <table>
-            <thead><tr><th>Agent</th><th>会话</th><th>能力</th><th>审批</th><th>状态</th><th>有效期</th><th>最近使用</th><th>创建时间</th><th></th></tr></thead>
+            <thead><tr><th>会话</th><th>授权（可直接修改）</th><th>创建时间</th></tr></thead>
             <tbody>
               {items.map((g) => (
                 <tr key={g.id}>
-                  <td><b>{g.agent_name}</b><div className="note mono">{g.id}</div>{g.note && <div className="note">{g.note}</div>}</td>
-                  <td>{sessions[g.session_id] ? <Link to={`/sessions/${g.session_id}`}>{sessions[g.session_id].name}</Link> : <span className="mono">{g.session_id}</span>}</td>
-                  <td><CapChips caps={g.capabilities} /></td>
-                  <td>{g.require_approval ? "每条审批" : "按策略"}</td>
-                  <td><GrantStatusBadge status={g.status} /></td>
-                  <td>{g.status === "active" ? remaining(g.expires_at) : g.expires_at ? fmtTime(g.expires_at) : "长期"}</td>
-                  <td>{timeAgo(g.last_used_at)}</td>
+                  <td>{sessions[g.session_id] ? <Link to={`/sessions/${g.session_id}`}>{sessions[g.session_id].name}</Link> : <span className="mono">{g.session_id}</span>}{g.note && <div className="note">{g.note}</div>}</td>
+                  <td><GrantEditor grant={g} onChanged={load} onRevoke={revoke} onDelete={remove} /></td>
                   <td>{fmtTime(g.created_at)}</td>
-                  <td className="actions">
-                    {g.status === "active" ? <button className="btn sm danger" onClick={() => revoke(g)}>撤销</button> : <button className="btn sm" onClick={() => remove(g)}>删除</button>}
-                  </td>
                 </tr>
               ))}
             </tbody>

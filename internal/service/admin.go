@@ -125,11 +125,89 @@ type GrantInput struct {
 }
 
 type GrantResult struct {
-	Grant      model.Grant    `json:"grant"`
-	Token      string         `json:"token"`
-	Ticket     string         `json:"ticket"`
-	MCPConfig  map[string]any `json:"mcp_config"`
-	SSHCommand string         `json:"ssh_command,omitempty"`
+	Grant       model.Grant    `json:"grant"`
+	Token       string         `json:"token"`
+	Ticket      string         `json:"ticket"`       // full text for one-shot pasting
+	CLICommands string         `json:"cli_commands"` // sgsh snippet
+	MCPConfig   map[string]any `json:"mcp_config"`
+	SSHCommand  string         `json:"ssh_command,omitempty"`
+	SSHUser     string         `json:"ssh_user,omitempty"` // user name in the ssh snippet (the shell's real user)
+	MCPURL      string         `json:"mcp_url"`
+	BaseURL     string         `json:"base_url"`
+}
+
+// GrantUpdate carries the editable fields; nil means unchanged.
+type GrantUpdate struct {
+	AgentName       *string             `json:"agent_name"`
+	Capabilities    *[]model.Capability `json:"capabilities"`
+	RequireApproval *bool               `json:"require_approval"`
+	ExpiresIn       *int                `json:"expires_in"` // seconds from now; 0 = no expiry
+	Note            *string             `json:"note"`
+	SSHPublicKey    *string             `json:"ssh_public_key"`
+}
+
+// UpdateGrant changes capabilities, approval requirement, expiry, name or
+// note of a live grant. Changes apply to the agent's next request.
+func (s *Service) UpdateGrant(id string, in GrantUpdate) (model.Grant, error) {
+	g, err := s.GetGrant(id)
+	if err != nil {
+		return g, err
+	}
+	if g.RevokedAt != nil {
+		return g, errf(409, "invalid", "授权已撤销，不能修改")
+	}
+	if in.AgentName != nil {
+		n := strings.TrimSpace(*in.AgentName)
+		if n == "" {
+			return g, errf(400, "invalid", "agent_name is required")
+		}
+		g.AgentName = n
+	}
+	if in.Capabilities != nil {
+		caps, err := normalizeCaps(*in.Capabilities)
+		if err != nil {
+			return g, err
+		}
+		g.Capabilities = caps
+	}
+	if in.RequireApproval != nil {
+		g.RequireApproval = *in.RequireApproval
+	}
+	if in.ExpiresIn != nil {
+		if *in.ExpiresIn <= 0 {
+			g.ExpiresAt = nil
+		} else {
+			exp := time.Now().Add(time.Duration(*in.ExpiresIn) * time.Second)
+			g.ExpiresAt = &exp
+		}
+	}
+	if in.Note != nil {
+		g.Note = *in.Note
+	}
+	if in.SSHPublicKey != nil {
+		g.SSHPublicKey = strings.TrimSpace(*in.SSHPublicKey)
+	}
+	if err := s.store.UpdateGrant(g); err != nil {
+		return g, err
+	}
+	s.Audit(model.AuditEvent{Type: "grant.update", Agent: "human", SessionID: g.SessionID, Detail: map[string]any{"grant_id": g.ID, "agent": g.AgentName, "capabilities": g.Capabilities, "require_approval": g.RequireApproval, "expires_at": g.ExpiresAt}})
+	s.publish(Event{Kind: "grant", ID: g.ID, SessionID: g.SessionID})
+	s.publish(Event{Kind: "session", ID: g.SessionID, SessionID: g.SessionID})
+	return s.GetGrant(id)
+}
+
+func normalizeCaps(in []model.Capability) ([]model.Capability, error) {
+	caps := []model.Capability{model.CapObserve}
+	for _, c := range in {
+		switch c {
+		case model.CapObserve:
+		case model.CapExec, model.CapInteract, model.CapAssist:
+			caps = append(caps, c)
+		default:
+			return nil, errf(400, "invalid", "unknown capability %q", c)
+		}
+	}
+	return caps, nil
 }
 
 func (s *Service) CreateGrant(in GrantInput) (GrantResult, error) {
@@ -143,17 +221,16 @@ func (s *Service) CreateGrant(in GrantInput) (GrantResult, error) {
 	}
 	in.AgentName = strings.TrimSpace(in.AgentName)
 	if in.AgentName == "" {
-		return GrantResult{}, errf(400, "invalid", "agent_name is required")
+		// One-click creation: name the grant after its position in the session.
+		existing, _ := s.store.ListGrants(in.SessionID)
+		in.AgentName = fmt.Sprintf("agent-%d", len(existing)+1)
 	}
-	caps := []model.Capability{model.CapObserve}
-	for _, c := range in.Capabilities {
-		switch c {
-		case model.CapObserve:
-		case model.CapExec, model.CapInteract, model.CapAssist:
-			caps = append(caps, c)
-		default:
-			return GrantResult{}, errf(400, "invalid", "unknown capability %q", c)
-		}
+	if in.Capabilities == nil {
+		in.Capabilities = []model.Capability{model.CapObserve, model.CapExec, model.CapAssist}
+	}
+	caps, err := normalizeCaps(in.Capabilities)
+	if err != nil {
+		return GrantResult{}, err
 	}
 	if k := strings.TrimSpace(in.SSHPublicKey); k != "" {
 		f := strings.Fields(k)
@@ -178,9 +255,7 @@ func (s *Service) CreateGrant(in GrantInput) (GrantResult, error) {
 	s.Audit(model.AuditEvent{Type: "grant.create", Agent: "human", SessionID: g.SessionID, Detail: map[string]any{"grant_id": g.ID, "agent": g.AgentName, "capabilities": caps, "require_approval": g.RequireApproval, "expires_at": g.ExpiresAt}})
 	s.publish(Event{Kind: "grant", ID: g.ID, SessionID: g.SessionID})
 	s.publish(Event{Kind: "session", ID: g.SessionID, SessionID: g.SessionID})
-	res := GrantResult{Grant: g, Token: token}
-	res.Ticket, res.MCPConfig, res.SSHCommand = s.ticket(g, v, token)
-	return res, nil
+	return s.ticket(g, v, token), nil
 }
 
 func (s *Service) sshAdvertised() (host string, port string) {
@@ -200,7 +275,7 @@ func (s *Service) sshAdvertised() (host string, port string) {
 	return host, port
 }
 
-func (s *Service) ticket(g model.Grant, v model.Session, token string) (string, map[string]any, string) {
+func (s *Service) ticket(g model.Grant, v model.Session, token string) GrantResult {
 	base := strings.TrimRight(s.cfg.PublicURL, "/")
 	capsCN := map[model.Capability]string{model.CapObserve: "观察输出", model.CapExec: "提交命令", model.CapInteract: "交互式输入", model.CapAssist: "请求人工协助"}
 	var caps []string
@@ -215,14 +290,24 @@ func (s *Service) ticket(g model.Grant, v model.Session, token string) (string, 
 	if g.RequireApproval {
 		approval = "每条命令都需要人工批准；"
 	}
+	cli := fmt.Sprintf("sgsh connect %s %s\nsgsh exec 'pwd'            # 提交命令并等待结果\nsgsh output --follow       # 观察终端输出", base, token)
 	sshHost, sshPort := s.sshAdvertised()
-	var b strings.Builder
-	fmt.Fprintf(&b, "请通过 ShellGate 操作共享终端会话「%s」（%s）。允许：%s。%s%s。\n", v.Name, v.Target, strings.Join(caps, "、"), approval, validity)
-	fmt.Fprintf(&b, "接入方式一（CLI）：\n  sgsh connect %s %s\n  sgsh exec 'pwd'            # 提交命令并等待结果\n  sgsh output --follow       # 观察终端输出\n", base, token)
-	fmt.Fprintf(&b, "接入方式二（MCP）：POST %s/mcp，请求头 Authorization: Bearer %s\n", base, token)
+	// The ingress ignores the user name (the token identifies the agent), so
+	// show the shell's real user: it must be a valid login name and it tells
+	// the agent whose shell it is landing in.
+	sshUser := v.ShellUser
+	if sshUser == "" {
+		sshUser = "agent"
+	}
 	sshCmd := ""
 	if sshHost != "" {
-		sshCmd = fmt.Sprintf("ssh -p %s %s@%s", sshPort, g.AgentName, sshHost)
+		sshCmd = fmt.Sprintf("ssh -p %s %s@%s", sshPort, sshUser, sshHost)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "请通过 ShellGate 操作共享终端会话「%s」（%s）。允许：%s。%s%s。\n", v.Name, v.Target, strings.Join(caps, "、"), approval, validity)
+	fmt.Fprintf(&b, "接入方式一（CLI）：\n  %s\n", strings.ReplaceAll(cli, "\n", "\n  "))
+	fmt.Fprintf(&b, "接入方式二（MCP）：POST %s/mcp，请求头 Authorization: Bearer %s\n", base, token)
+	if sshCmd != "" {
 		fmt.Fprintf(&b, "接入方式三（SSH）：%s  （密码即上面的令牌；`ssh ... 'cmd'` 提交单条命令）\n", sshCmd)
 	}
 	b.WriteString("说明：命令会经过规则审核，可能需要人工批准；人类可随时接管，接管期间你的操作会被拒绝，请稍后重试或请求协助。")
@@ -235,7 +320,7 @@ func (s *Service) ticket(g model.Grant, v model.Session, token string) (string, 
 			},
 		},
 	}
-	return b.String(), mcp, sshCmd
+	return GrantResult{Grant: g, Token: token, Ticket: b.String(), CLICommands: cli, MCPConfig: mcp, SSHCommand: sshCmd, SSHUser: sshUser, MCPURL: base + "/mcp", BaseURL: base}
 }
 
 func (s *Service) ListGrants(sessionID string) ([]model.Grant, error) {

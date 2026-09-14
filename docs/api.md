@@ -87,7 +87,7 @@ Quick local shell without a saved connection: `POST /api/sessions` body `{name?,
 ### Sessions
 
 - `GET /api/sessions?all=1` → `Session[]` (live ones; `all=1` includes terminated history)
-- `GET /api/sessions/{id}` → `Session`
+- `GET /api/sessions/{id}` → `Session` (`shell_user` = OS account the shell runs as: the service user for local shells, the remote user for SSH)
 - `PATCH /api/sessions/{id}` `{name}` → `Session`
 - `POST /api/sessions/{id}/reconnect` `{credential?}` → `{"session"}` / `{"challenge"}` (only when `state == disconnected`; starts a new shell under the same id; grants stay valid)
 - `POST /api/sessions/{id}/terminate` → `Session`
@@ -127,7 +127,8 @@ Client → server:
 ### Grants
 
 - `GET /api/grants?session_id=` → `Grant[]`
-- `POST /api/grants` `{session_id, agent_name, capabilities: [...], require_approval, expires_in: seconds|0, note, ssh_public_key?}` → `{"grant": Grant, "token": "sg_...", "ticket": "<copyable text>", "mcp_config": {...}, "ssh_command": "ssh -p 2222 ..."}` (token shown once)
+- `POST /api/grants` `{session_id, agent_name?, capabilities?, require_approval?, expires_in?: seconds|0, note?, ssh_public_key?}` → `{"grant": Grant, "token": "sg_...", "ticket": "<full copyable text>", "cli_commands": "sgsh connect …\nsgsh exec …", "mcp_config": {...}, "mcp_url", "base_url", "ssh_command": "ssh -p 2222 <shell_user>@host", "ssh_user"}` (token shown once). Only `session_id` is required: the name defaults to `agent-N`, capabilities to observe+exec+assist, no approval requirement, no expiry — all editable afterwards. The ssh snippet uses the session's `shell_user` (the ingress ignores the user name; the token identifies the agent).
+- `PATCH /api/grants/{id}` `{agent_name?, capabilities?, require_approval?, expires_in?: seconds (0 = never), note?, ssh_public_key?}` → `Grant` — takes effect on the agent's next request; 409 for revoked grants.
 - `GET /api/grants/{id}` → `Grant`
 - `POST /api/grants/{id}/revoke` → `Grant` (pending ops of that grant are cancelled)
 - `DELETE /api/grants/{id}` (revoked/expired only)
