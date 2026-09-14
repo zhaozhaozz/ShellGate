@@ -270,15 +270,21 @@ td.pattern { max-width: 280px; overflow-wrap: anywhere; }
 .term-banner { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); background: var(--ink); color: #fff; padding: 8px 14px; border-radius: 20px; font-size: 13px; display: flex; gap: 10px; align-items: center; box-shadow: 0 8px 24px rgba(0,0,0,0.35); white-space: nowrap; }
 .term-banner .btn { background: var(--amber); border-color: var(--amber); color: var(--ink); font-weight: 600; }
 
-/* ---- approval bar above the terminal output ---- */
-.term-approvals { display: flex; flex-direction: column; gap: 6px; padding: 8px 12px; background: var(--amber-soft); border-bottom: 2px solid var(--amber); max-height: 45%; overflow: auto; }
-.term-approval { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; color: var(--ink); }
-.term-approval .lead { white-space: nowrap; }
-.term-approval .cmd { flex: 1 1 240px; min-width: 0; margin: 0; font-family: var(--mono); font-size: 13px; background: #fff; border: 1px solid #f1dfa6; border-radius: var(--radius); padding: 6px 10px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 90px; overflow: auto; }
-.term-approval .msg { flex: 1 1 240px; min-width: 0; }
-.term-approval .acts { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-left: auto; }
-.term-approval .acts .btn.primary { font-weight: 600; padding-left: 16px; padding-right: 16px; }
-.term-approval .acts select { width: auto; padding: 5px 6px; font-size: 12px; }
+/* ---- inline approvals (xterm decoration anchored at the shell cursor) ---- */
+.term-host .xterm-decoration { overflow: visible; }
+.inline-approvals { display: flex; flex-direction: column; width: 100%; height: 100%; font-family: "MesloLGS NF", ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace; font-size: 13px; color: #d6deeb; }
+.inline-approval { flex: 1; display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 0; white-space: nowrap; }
+.inline-approval .cmd { flex: 0 1 auto; min-width: 48px; align-self: stretch; overflow: hidden; text-overflow: ellipsis; box-sizing: border-box; padding: 0 6px; border-radius: 3px; color: #f2c14e; background: rgba(242,193,78,0.14); border: 1px dashed rgba(242,193,78,0.75); }
+.inline-approval.assist .cmd { color: #7fd3c9; background: rgba(127,211,201,0.12); border-color: rgba(127,211,201,0.75); }
+.inline-approval.interact .cmd { color: #b7c6ff; background: rgba(183,198,255,0.12); border-color: rgba(183,198,255,0.75); }
+.inline-approval .ia-btn { flex: none; font: inherit; font-size: 11.5px; line-height: 1.2; padding: 1px 8px; border-radius: 3px; border: 1px solid rgba(255,255,255,0.35); background: rgba(255,255,255,0.08); color: #d6deeb; cursor: pointer; }
+.inline-approval .ia-btn:hover { background: rgba(255,255,255,0.2); }
+.inline-approval .ia-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.inline-approval .ia-btn.ok { background: var(--teal); border-color: var(--teal); color: #fff; font-weight: 600; }
+.inline-approval .ia-btn.ok:hover { background: var(--teal-2); }
+.inline-approval .ia-btn.no { border-color: #e06c75; color: #ffb3b8; }
+.inline-approval .ia-btn.no:hover { background: rgba(224,108,117,0.25); }
+.inline-approval .who { flex: none; color: #8e9bb8; font-size: 11.5px; }
 
 /* ---- control panel ---- */
 .control { display: flex; flex-direction: column; gap: 14px; }

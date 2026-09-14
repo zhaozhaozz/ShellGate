@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Terminal as XTerm } from "@xterm/xterm";
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { Terminal as XTerm, type IDecoration } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { wsUrl } from "../api";
 import type { Op, Session } from "../types";
+import { InlineApprovals } from "./InlineApprovals";
 
 type ServerMsg =
   | { t: "hello"; session: Session; offset: number }
@@ -14,13 +16,16 @@ type ServerMsg =
 export interface TerminalProps {
   sessionId: string;
   session: Session | null;
+  // Ops waiting for the human; shown inline at the shell cursor.
+  pending: Op[];
   onSession: (s: Session) => void;
   onOp: (op: Op) => void;
   onNotice: (level: "info" | "warn", text: string) => void;
   onTakeControl: () => void;
-  // Rendered between the status strip and the terminal output (approval bar).
-  toolbar?: ReactNode;
 }
+
+// Fewer free cells than this after the prompt: start the inline widget at column 0.
+const MIN_INLINE_CELLS = 40;
 
 // Terminal renders the shared session in xterm.js and speaks the WebSocket
 // protocol from docs/api.md: binary frames are raw terminal output (the server
@@ -28,15 +33,24 @@ export interface TerminalProps {
 // frames carry session/op/notice updates. Keystrokes are only forwarded while
 // the human holds control and the session is running; otherwise a banner
 // offers to take control instead of silently dropping input.
-export function Terminal({ sessionId, session, onSession, onOp, onNotice, onTakeControl, toolbar }: TerminalProps) {
+//
+// Pending requests are drawn inside the terminal with an xterm decoration
+// anchored at the cursor row, i.e. right after the prompt where the command
+// would be typed. The anchor follows the cursor (re-placed after every parsed
+// write and after resizes), and the React content is portalled into the
+// element xterm creates for the decoration.
+export function Terminal({ sessionId, session, pending, onSession, onOp, onNotice, onTakeControl }: TerminalProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<XTerm | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const sessionRef = useRef<Session | null>(session);
   const cbRef = useRef({ onSession, onOp, onNotice });
+  const pendingRef = useRef<Op[]>(pending);
+  const placeRef = useRef<() => void>(() => {});
   const [connected, setConnected] = useState(false);
   const [blockedHint, setBlockedHint] = useState<string | null>(null);
+  const [decoEl, setDecoEl] = useState<HTMLElement | null>(null);
   sessionRef.current = session;
   cbRef.current = { onSession, onOp, onNotice };
 
@@ -57,10 +71,49 @@ export function Terminal({ sessionId, session, onSession, onOp, onNotice, onTake
     fitRef.current = fit;
 
     let closed = false;
+    let opened = false;
     let retry = 0;
     let reconnectTimer: number | undefined;
     let pingTimer: number | undefined;
     let hintTimer: number | undefined;
+
+    // ---- inline approval decoration ----
+    let deco: IDecoration | null = null;
+    let placeKey = "";
+    const dropDeco = () => {
+      const d = deco;
+      deco = null;
+      placeKey = "";
+      d?.dispose();
+    };
+    const place = () => {
+      if (closed || !opened) return;
+      const ops = pendingRef.current;
+      if (ops.length === 0) { if (deco) { dropDeco(); setDecoEl(null); } return; }
+      const buf = term.buffer.active;
+      const line = buf.baseY + buf.cursorY;
+      const x = term.cols - buf.cursorX >= MIN_INLINE_CELLS ? buf.cursorX : 0;
+      const key = `${line}:${x}:${term.cols}:${ops.length}`;
+      if (deco && !deco.marker.isDisposed && placeKey === key) return;
+      dropDeco();
+      const marker = term.registerMarker(0);
+      if (!marker) return;
+      const d = term.registerDecoration({ marker, x, width: term.cols - x, height: ops.length, layer: "top" });
+      if (!d) { marker.dispose(); return; }
+      deco = d;
+      placeKey = key;
+      d.onRender((el) => setDecoEl((cur) => (cur === el ? cur : el)));
+      // xterm disposes the marker itself on reset or when the row leaves the
+      // scrollback; re-anchor at the new cursor once the buffer settles.
+      d.onDispose(() => {
+        if (deco !== d) return;
+        deco = null; placeKey = "";
+        setDecoEl(null);
+        window.setTimeout(place, 0);
+      });
+    };
+    placeRef.current = place;
+    const parsedSub = term.onWriteParsed(place);
 
     const send = (msg: unknown) => {
       const ws = wsRef.current;
@@ -118,6 +171,8 @@ export function Terminal({ sessionId, session, onSession, onOp, onNotice, onTake
       if (closed) return;
       term.open(host);
       try { fit.fit(); } catch { /* container hidden */ }
+      opened = true;
+      place();
       connect();
     });
 
@@ -143,14 +198,18 @@ export function Terminal({ sessionId, session, onSession, onOp, onNotice, onTake
         const before = `${term.cols}x${term.rows}`;
         try { fit.fit(); } catch { /* not visible */ }
         if (`${term.cols}x${term.rows}` !== before) sendResize();
+        place();
       }, 80);
     });
     ro.observe(host);
 
     return () => {
       closed = true;
+      placeRef.current = () => {};
       ro.disconnect();
       dataSub.dispose();
+      parsedSub.dispose();
+      dropDeco();
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (pingTimer) clearInterval(pingTimer);
       if (fitTimer) clearTimeout(fitTimer);
@@ -161,6 +220,9 @@ export function Terminal({ sessionId, session, onSession, onOp, onNotice, onTake
       termRef.current = null;
     };
   }, [sessionId]);
+
+  // Re-anchor whenever the set of pending ops changes (new request, decision made).
+  useEffect(() => { pendingRef.current = pending; placeRef.current(); }, [pending]);
 
   const s = session;
   const stripClass = !s ? "" : s.sensitive ? "sensitive" : s.controller === "agent" ? "agent" : "human";
@@ -173,8 +235,8 @@ export function Terminal({ sessionId, session, onSession, onOp, onNotice, onTake
         <span>{s?.busy ? <b>前台命令执行中{s.running_op ? `（${s.running_op}）` : ""}</b> : "空闲"}</span>
         <span className="right">{connected ? <b className="ok">● 已连接</b> : <b className="off">○ 连接中…</b>}</span>
       </div>
-      {toolbar}
       <div className="term-host" ref={hostRef} onClick={() => termRef.current?.focus()} />
+      {decoEl && pending.length > 0 && createPortal(<InlineApprovals ops={pending} onChanged={onOp} />, decoEl)}
       {blockedHint && (
         <div className="term-banner">
           <span>{blockedHint}</span>

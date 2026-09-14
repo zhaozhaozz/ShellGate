@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { del, get, patch, post } from "../api";
-import { ApprovalBar } from "../components/ApprovalBar";
 import { ApprovalCard } from "../components/ApprovalCard";
 import { Badge, Empty, SessionStateBadge } from "../components/Bits";
 import { ConnectFlow, credentialNeeded } from "../components/ConnectFlow";
@@ -108,7 +107,7 @@ export function SessionView() {
       </div>
 
       <div className={`session-body ${panel ? "" : "no-panel"}`}>
-        <Terminal sessionId={id} session={session} onSession={setSession} onOp={upsertOp} onNotice={onNotice} onTakeControl={take} toolbar={<ApprovalBar ops={pending} onChanged={upsertOp} />} />
+        <Terminal sessionId={id} session={session} onSession={setSession} onOp={upsertOp} onNotice={onNotice} onTakeControl={take} pending={pending} />
         {panel && (
           <aside className="side">
             {session && (
