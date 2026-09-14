@@ -248,7 +248,9 @@ func (s *Session) handleOutput(gen int, chunk []byte) {
 	if !s.sawOutput && len(chunk) > 0 {
 		s.sawOutput = true
 		// The shell has printed its first prompt: install the integration
-		// hook now (so it is echoed once) and start the detection timer.
+		// hook now (so it is echoed once) and start the detection timer. The
+		// typed line stays visible on purpose; a notice explains it.
+		s.ring.Write([]byte("\x1b[36m[ShellGate] 正在安装 shell 钩子（用于检测命令何时结束及其退出码），下一行是自动输入的：\x1b[0m\r\n"))
 		if s.backend != nil {
 			_, _ = s.backend.Write([]byte(term.IntegrationScript))
 		}
@@ -298,6 +300,7 @@ func (s *Session) integrationTimeout(gen int) {
 	}
 	s.ready = true
 	s.integration = "suffix"
+	s.ring.Write([]byte("\r\n\x1b[36m[ShellGate] 未检测到 shell 钩子（bash/zsh 之外的 shell），改为在每条命令后附加完成标记。\x1b[0m\r\n"))
 	s.changed()
 	s.dispatchLocked()
 }
@@ -308,6 +311,7 @@ func (s *Session) onMarker(m term.Marker) {
 		s.ready = true
 		s.integration = "prompt"
 		s.busy = false
+		s.ring.Write([]byte("\x1b[36m[ShellGate] shell 钩子已就绪，Agent 提交的命令会被跟踪完成状态。\x1b[0m\r\n"))
 		s.changed()
 		s.dispatchLocked()
 		return
