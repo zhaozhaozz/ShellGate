@@ -235,7 +235,7 @@ export function Terminal({ sessionId, session, pending, onSession, onOp, onNotic
         <span>{s?.busy ? <b>前台命令执行中{s.running_op ? `（${s.running_op}）` : ""}</b> : "空闲"}</span>
         <span className="right">{connected ? <b className="ok">● 已连接</b> : <b className="off">○ 连接中…</b>}</span>
       </div>
-      <div className="term-host" ref={hostRef} onClick={() => termRef.current?.focus()} />
+      <div className="term-host" onClick={() => termRef.current?.focus()}><div className="term-box" ref={hostRef} /></div>
       {decoEl && pending.length > 0 && createPortal(<InlineApprovals ops={pending} onChanged={onOp} />, decoEl)}
       {blockedHint && (
         <div className="term-banner">

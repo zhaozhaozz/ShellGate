@@ -265,26 +265,30 @@ td.pattern { max-width: 280px; overflow-wrap: anywhere; }
 .term-strip .ok { color: var(--green); }
 .term-strip.sensitive .ok { color: #fff; }
 .term-strip .off { color: var(--muted); }
-.term-host { flex: 1; min-height: 0; padding: 6px 0 6px 8px; }
-.term-host .xterm { height: 100%; }
+/* The host's bottom padding reserves room for the floating approval bar under
+   the last row; xterm opens in the inner box so the fit addon measures only it. */
+.term-host { flex: 1; min-height: 0; padding: 6px 0 46px 8px; display: flex; flex-direction: column; }
+.term-box { flex: 1; min-height: 0; }
+.term-box .xterm { height: 100%; }
 .term-banner { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); background: var(--ink); color: #fff; padding: 8px 14px; border-radius: 20px; font-size: 13px; display: flex; gap: 10px; align-items: center; box-shadow: 0 8px 24px rgba(0,0,0,0.35); white-space: nowrap; }
 .term-banner .btn { background: var(--amber); border-color: var(--amber); color: var(--ink); font-weight: 600; }
 
 /* ---- inline approvals (xterm decoration anchored at the shell cursor) ---- */
 .term-host .xterm-decoration { overflow: visible; }
-.inline-approvals { display: flex; flex-direction: column; width: 100%; height: 100%; font-family: "MesloLGS NF", ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace; font-size: 13px; color: #d6deeb; }
-.inline-approval { flex: 1; display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 0; white-space: nowrap; }
-.inline-approval .cmd { flex: 0 1 auto; min-width: 48px; align-self: stretch; overflow: hidden; text-overflow: ellipsis; box-sizing: border-box; padding: 0 6px; border-radius: 3px; color: #f2c14e; background: rgba(242,193,78,0.14); border: 1px dashed rgba(242,193,78,0.75); }
-.inline-approval.assist .cmd { color: #7fd3c9; background: rgba(127,211,201,0.12); border-color: rgba(127,211,201,0.75); }
-.inline-approval.interact .cmd { color: #b7c6ff; background: rgba(183,198,255,0.12); border-color: rgba(183,198,255,0.75); }
-.inline-approval .ia-btn { flex: none; font: inherit; font-size: 11.5px; line-height: 1.2; padding: 1px 8px; border-radius: 3px; border: 1px solid rgba(255,255,255,0.35); background: rgba(255,255,255,0.08); color: #d6deeb; cursor: pointer; }
-.inline-approval .ia-btn:hover { background: rgba(255,255,255,0.2); }
-.inline-approval .ia-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-.inline-approval .ia-btn.ok { background: var(--teal); border-color: var(--teal); color: #fff; font-weight: 600; }
-.inline-approval .ia-btn.ok:hover { background: var(--teal-2); }
-.inline-approval .ia-btn.no { border-color: #e06c75; color: #ffb3b8; }
-.inline-approval .ia-btn.no:hover { background: rgba(224,108,117,0.25); }
-.inline-approval .who { flex: none; color: #8e9bb8; font-size: 11.5px; }
+.inline-approvals { position: relative; width: 100%; font-family: "MesloLGS NF", ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace; font-size: 13px; color: #d6deeb; }
+.inline-approval .cmdrow { display: flex; align-items: center; min-width: 0; white-space: nowrap; }
+.inline-approval .cmd { flex: 0 1 auto; min-width: 48px; overflow: hidden; text-overflow: ellipsis; padding: 0 6px; border-radius: 3px; color: #f2c14e; background: rgba(242,193,78,0.14); outline: 1px dashed rgba(242,193,78,0.75); outline-offset: -1px; }
+.inline-approval.assist .cmd { color: #7fd3c9; background: rgba(127,211,201,0.12); outline-color: rgba(127,211,201,0.75); }
+.inline-approval.interact .cmd { color: #b7c6ff; background: rgba(183,198,255,0.12); outline-color: rgba(183,198,255,0.75); }
+.ia-bar { display: inline-flex; align-items: center; gap: 8px; margin-top: 5px; padding: 5px 8px 5px 14px; border-radius: 20px; background: var(--ink); color: #fff; box-shadow: 0 8px 24px rgba(0,0,0,0.45); white-space: nowrap; font-family: var(--sans); font-size: 13px; line-height: 1.3; }
+.ia-bar .ia-who { color: #c9d2e6; margin-right: 4px; }
+.ia-bar .btn { padding: 4px 12px; font-size: 13px; }
+.ia-bar .btn.primary { background: var(--amber); border-color: var(--amber); color: var(--ink); font-weight: 700; font-size: 14px; padding: 4px 20px; }
+.ia-bar .btn.primary:hover { background: #f2b63a; border-color: #f2b63a; }
+.ia-bar .btn.ghost { background: transparent; color: #fff; border-color: rgba(255,255,255,0.35); }
+.ia-bar .btn.ghost:hover { background: rgba(255,255,255,0.12); }
+.ia-bar .btn.danger { background: transparent; color: #ffb3b8; border-color: #e06c75; }
+.ia-bar .btn.danger:hover { background: rgba(224,108,117,0.25); }
 
 /* ---- control panel ---- */
 .control { display: flex; flex-direction: column; gap: 14px; }
