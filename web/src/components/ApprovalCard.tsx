@@ -1,34 +1,16 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { post } from "../api";
 import type { Op } from "../types";
-import { errMsg, fmtDuration, fmtTime } from "../util";
+import { fmtDuration, fmtTime } from "../util";
 import { OpKindLabel, OpStateBadge } from "./Bits";
-import { useToast } from "./Toast";
-
-const TEMP_DURATIONS = [["600", "10 分钟"], ["1800", "30 分钟"], ["3600", "1 小时"], ["21600", "6 小时"]] as const;
+import { TEMP_DURATIONS, useOpActions } from "./useOpActions";
 
 // ApprovalCard shows one op that needs the human: a command / interactive
 // request awaiting approval, or an assist request. Every action targets this
 // exact op record; approval never applies to a different command.
 export function ApprovalCard({ op, sessionName, showSession, onChanged }: { op: Op; sessionName?: string; showSession?: boolean; onChanged: (op: Op) => void }) {
-  const toast = useToast();
-  const [busy, setBusy] = useState(false);
+  const { busy, act, sensitiveOn } = useOpActions(op, onChanged);
   const [tempDur, setTempDur] = useState("1800");
-
-  const act = async (path: string, body?: unknown, okMsg?: string) => {
-    setBusy(true);
-    try {
-      const r = await post<Op>(`/api/ops/${encodeURIComponent(op.id)}/${path}`, body);
-      onChanged(r);
-      if (okMsg) toast(okMsg);
-    } catch (e) { toast(errMsg(e), "err"); } finally { setBusy(false); }
-  };
-  const sensitiveOn = async () => {
-    setBusy(true);
-    try { await post(`/api/sessions/${encodeURIComponent(op.session_id)}/sensitive`, { on: true }); toast("已进入敏感模式，Agent 输入已暂停"); }
-    catch (e) { toast(errMsg(e), "err"); } finally { setBusy(false); }
-  };
 
   const isAssist = op.kind === "assist";
   return (

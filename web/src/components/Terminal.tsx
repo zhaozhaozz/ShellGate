@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Terminal as XTerm } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
@@ -18,6 +18,8 @@ export interface TerminalProps {
   onOp: (op: Op) => void;
   onNotice: (level: "info" | "warn", text: string) => void;
   onTakeControl: () => void;
+  // Rendered between the status strip and the terminal output (approval bar).
+  toolbar?: ReactNode;
 }
 
 // Terminal renders the shared session in xterm.js and speaks the WebSocket
@@ -26,7 +28,7 @@ export interface TerminalProps {
 // frames carry session/op/notice updates. Keystrokes are only forwarded while
 // the human holds control and the session is running; otherwise a banner
 // offers to take control instead of silently dropping input.
-export function Terminal({ sessionId, session, onSession, onOp, onNotice, onTakeControl }: TerminalProps) {
+export function Terminal({ sessionId, session, onSession, onOp, onNotice, onTakeControl, toolbar }: TerminalProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<XTerm | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -171,6 +173,7 @@ export function Terminal({ sessionId, session, onSession, onOp, onNotice, onTake
         <span>{s?.busy ? <b>前台命令执行中{s.running_op ? `（${s.running_op}）` : ""}</b> : "空闲"}</span>
         <span className="right">{connected ? <b className="ok">● 已连接</b> : <b className="off">○ 连接中…</b>}</span>
       </div>
+      {toolbar}
       <div className="term-host" ref={hostRef} onClick={() => termRef.current?.focus()} />
       {blockedHint && (
         <div className="term-banner">
