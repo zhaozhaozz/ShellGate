@@ -13,6 +13,12 @@ Shared shell sessions for humans and AI agents (Go backend + React/xterm UI). Re
 - Completion detection is the OSC 133;D marker (`internal/term/marker.go`). Do not add heuristics that guess completion from prompt text.
 - ssh_config import (`internal/sshconfig`, `service/sshimport.go`) never copies key material: connections reference `identity_file` paths that `term.DialSSH` reads at connect time, and `proxy_jump` hops are resolved through the same config. Keep the parser deterministic (no `ssh -G` shell-outs).
 
+## Workflow on this machine
+
+- The local instance runs via `scripts/dev.sh` on http://127.0.0.1:18090 (SSH ingress 18222, data in `temp/dev`, password `devpass` unless `SHELLGATE_PASSWORD` is set).
+- After every change set that builds and passes tests, commit it and restart the local instance without being asked: `scripts/ship.sh "<commit message>"` runs vet/tests/UI build, builds the binaries, commits all changes (refusing binaries and runtime data), then restarts the instance. Add `--smoke` to run `scripts/smoke.sh` first when session, service, policy or SSH code changed.
+- Commit messages describe the change in plain engineering terms only.
+
 ## Commands
 
 - `make test` runs `go vet` and unit tests (`internal/term`, `internal/policy`).
