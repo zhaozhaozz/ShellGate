@@ -20,6 +20,8 @@ if git diff --cached --name-only | grep -E '^(bin/|data/|temp/)|\.db(-wal|-shm)?
   echo "refusing to commit runtime data or binaries (fix .gitignore)"; exit 1
 fi
 if git diff --cached --quiet; then echo "nothing to commit"; else git commit -q -m "$MSG" && git log --oneline -1; fi
+# Rebuild so the binaries carry the committed version instead of "<prev>-dirty".
+make -s server
 
 echo "== restart local instance"
 scripts/dev.sh restart
