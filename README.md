@@ -43,13 +43,13 @@ The web password is printed once on first start (or set `SHELLGATE_PASSWORD`; `s
 | `SHELLGATE_TLS_CERT` / `SHELLGATE_TLS_KEY` | | enable HTTPS |
 | `SHELLGATE_SSH_LISTEN` | `:2222` | agent SSH ingress (`off` to disable) |
 | `SHELLGATE_SSH_HOST` | host of public URL | host name printed in the SSH ticket line |
-| `SHELLGATE_SSH_CONFIG` | `~/.ssh/config` | OpenSSH client config to import hosts from |
+| `SHELLGATE_SSH_CONFIG` | `~/.ssh/config` | OpenSSH client config whose hosts are synced into connections |
 | `SHELLGATE_LOG_LEVEL` | `info` | |
 
 ## Workflow
 
 1. **Sessions → 新建本地会话** or **连接配置 → 打开会话** for SSH. Host keys are confirmed on first contact and refused when they change; passwords, key passphrases and MFA codes are asked for in the browser.
-   Hosts already defined in the service user's `~/.ssh/config` (or `SHELLGATE_SSH_CONFIG`) can be pulled in with **连接配置 → 从 ssh_config 导入**: `Include`, `Host` patterns with `Host *` defaults, `HostName`/`User`/`Port`/`IdentityFile`/`ProxyJump` and `%h` tokens are honoured, and "导入并打开" connects straight away. Imported connections reference the key file by path (read at connect time, encrypted passphrases are asked for in the browser); `ProxyJump` hops are resolved through the same config, `ProxyCommand` hosts are listed but cannot be imported.
+   Hosts defined in the service user's `~/.ssh/config` (or `SHELLGATE_SSH_CONFIG`) appear as connections automatically: the server syncs the file at startup and within seconds of any edit (`Include`, `Host` patterns with `Host *` defaults, `HostName`/`User`/`Port`/`IdentityFile`/`ProxyJump` and `%h` tokens are honoured; hosts removed from the file disappear again). Synced connections reference the key file by path (read at connect time; encrypted keys ask for the passphrase in the browser) and can only have a credential attached in the UI, not be edited or deleted. `ProxyJump` hops are resolved through the same config; `ProxyCommand` hosts are skipped and listed under "未同步".
 2. Open the session. The terminal is yours until you press **交还给 Agent**.
 3. **共享授权 → 创建授权**: agent name, capabilities (`observe`, `exec`, `interact`, `assist`), optional "every command needs approval", expiry. Copy the generated ticket to the agent. The token is shown once.
 4. Watch the agent work. Pending approvals appear in the side panel and the **待审批** inbox with the exact command and the rule that triggered.
@@ -90,7 +90,7 @@ After the shell starts, ShellGate types one POSIX line that defines a hook print
 make test          # go vet + unit tests (term parser/ring, policy)
 make server        # binaries only
 scripts/smoke.sh   # end-to-end: real bash session, CLI, SSH ingress, MCP, approvals, takeover, sensitive mode,
-                   # plus upstream SSH (throwaway sshd), ssh_config import and ProxyJump when sshd is installed
+                   # plus upstream SSH (throwaway sshd), ssh_config auto-sync and ProxyJump when sshd is installed
 scripts/dev.sh start|stop|log   # throwaway instance on :18090 / :18222, data in temp/dev, password devpass
 cd web && npm run dev            # UI on :5173 proxied to :8080 (or SHELLGATE_DEV_API)
 ```

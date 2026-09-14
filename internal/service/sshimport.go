@@ -68,23 +68,26 @@ func (s *Service) ListSSHConfigHosts() (SSHConfigListing, error) {
 	return out, nil
 }
 
-type ImportResult struct {
-	Imported []model.Connection `json:"imported"`
-	Errors   map[string]string  `json:"errors"`
+// SyncResult summarises one reconciliation of ssh_config into connections.
+type SyncResult struct {
+	Path     string            `json:"path"`
+	Added    []string          `json:"added"`
+	Updated  []string          `json:"updated"`
+	Removed  []string          `json:"removed"`
+	Errors   map[string]string `json:"errors"`
+	SyncedAt time.Time         `json:"synced_at"`
 }
 
-// ImportSSHConfigHosts creates or refreshes one connection per alias. The
-// identity file is referenced by path and read at connect time, so keys stay
-// where the user already manages them.
-func (s *Service) ImportSSHConfigHosts(aliases []string) (ImportResult, error) {
-	res := ImportResult{Imported: []model.Connection{}, Errors: map[string]string{}}
+// SyncSSHConfig mirrors the importable ssh_config hosts into connections:
+// one connection per alias (created or refreshed), and alias-bound
+// connections whose Host vanished are removed. Keys are never copied; the
+// connection references the identity file path. Saved credentials and the
+// accepted host key of an existing connection are kept.
+func (s *Service) SyncSSHConfig() (SyncResult, error) {
+	res := SyncResult{Path: s.cfg.SSHConfig, Added: []string{}, Updated: []string{}, Removed: []string{}, Errors: map[string]string{}, SyncedAt: time.Now()}
 	listing, err := s.ListSSHConfigHosts()
 	if err != nil {
 		return res, err
-	}
-	hosts := map[string]SSHConfigHost{}
-	for _, h := range listing.Hosts {
-		hosts[h.Alias] = h
 	}
 	conns, err := s.store.ListConnections()
 	if err != nil {
@@ -96,44 +99,100 @@ func (s *Service) ImportSSHConfigHosts(aliases []string) (ImportResult, error) {
 			existing[c.SSH.Alias] = c
 		}
 	}
+	wanted := map[string]bool{}
 	now := time.Now()
-	for _, alias := range aliases {
-		h, ok := hosts[alias]
-		if !ok {
-			res.Errors[alias] = "ssh_config 中没有这个 Host"
-			continue
-		}
+	for _, h := range listing.Hosts {
 		if !h.Importable {
-			res.Errors[alias] = h.Reason
+			res.Errors[h.Alias] = h.Reason
 			continue
 		}
-		sc := &model.SSHConfig{Host: h.HostName, Port: h.Port, User: h.User, IdentityFile: h.IdentityFile, ProxyJump: h.ProxyJump, Alias: alias, AuthMethod: "password"}
+		wanted[h.Alias] = true
+		sc := &model.SSHConfig{Host: h.HostName, Port: h.Port, User: h.User, IdentityFile: h.IdentityFile, ProxyJump: h.ProxyJump, Alias: h.Alias, AuthMethod: "password"}
 		if sc.IdentityFile != "" {
 			sc.AuthMethod = "key"
 		} else if len(h.IdentityFiles) > 0 {
 			sc.IdentityFile = h.IdentityFiles[0] // configured but missing: keep the path so the user sees it
 			sc.AuthMethod = "key"
 		}
-		c, found := existing[alias]
+		c, found := existing[h.Alias]
 		if found {
-			sc.HostKey = c.SSH.HostKey
+			o := c.SSH
+			if o.Host == sc.Host && o.Port == sc.Port && o.User == sc.User && o.IdentityFile == sc.IdentityFile && o.ProxyJump == sc.ProxyJump && o.AuthMethod == sc.AuthMethod && c.Name == h.Alias {
+				continue
+			}
+			sc.HostKey = o.HostKey
 			c.SSH = sc
-			c.Name = alias
+			c.Name = h.Alias
+			res.Updated = append(res.Updated, h.Alias)
 		} else {
-			c = model.Connection{ID: secret.RandomID("con_"), Name: alias, Kind: model.KindSSH, SSH: sc, CreatedAt: now, UpdatedAt: now}
+			c = model.Connection{ID: secret.RandomID("con_"), Name: h.Alias, Kind: model.KindSSH, SSH: sc, CreatedAt: now, UpdatedAt: now}
+			res.Added = append(res.Added, h.Alias)
 		}
 		if err := s.store.PutConnection(c, nil); err != nil {
+			res.Errors[h.Alias] = err.Error()
+			continue
+		}
+		s.Audit(model.AuditEvent{Type: "connection.sync", Agent: "system", Detail: map[string]any{"id": c.ID, "alias": h.Alias, "target": fmt.Sprintf("%s@%s:%d", sc.User, sc.Host, sc.Port), "proxy_jump": sc.ProxyJump, "updated": found}})
+		s.publish(Event{Kind: "connection", ID: c.ID})
+	}
+	for alias, c := range existing {
+		if wanted[alias] {
+			continue
+		}
+		if err := s.store.DeleteConnection(c.ID); err != nil {
 			res.Errors[alias] = err.Error()
 			continue
 		}
-		s.Audit(model.AuditEvent{Type: "connection.import", Agent: "human", Detail: map[string]any{"id": c.ID, "alias": alias, "target": fmt.Sprintf("%s@%s:%d", sc.User, sc.Host, sc.Port), "proxy_jump": sc.ProxyJump, "updated": found}})
+		res.Removed = append(res.Removed, alias)
+		s.Audit(model.AuditEvent{Type: "connection.sync_remove", Agent: "system", Detail: map[string]any{"id": c.ID, "alias": alias}})
 		s.publish(Event{Kind: "connection", ID: c.ID})
-		saved, err := s.GetConnection(c.ID)
-		if err == nil {
-			res.Imported = append(res.Imported, saved)
+	}
+	s.syncMu.Lock()
+	s.lastSync = res
+	s.syncMu.Unlock()
+	return res, nil
+}
+
+// LastSSHConfigSync reports the most recent reconciliation.
+func (s *Service) LastSSHConfigSync() SyncResult {
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
+	return s.lastSync
+}
+
+// sshConfigFingerprint changes whenever the resolved host list changes, so
+// the watcher only reconciles after an actual edit of the config (or of a
+// file it includes).
+func (s *Service) sshConfigFingerprint() string {
+	listing, err := s.ListSSHConfigHosts()
+	if err != nil {
+		return "err:" + err.Error()
+	}
+	var b strings.Builder
+	for _, h := range listing.Hosts {
+		fmt.Fprintf(&b, "%s|%s|%d|%s|%s|%s|%s|%v\n", h.Alias, h.HostName, h.Port, h.User, h.IdentityFile, h.ProxyJump, h.ProxyCommand, h.Importable)
+	}
+	return b.String()
+}
+
+// watchSSHConfig re-syncs when the config changes (polling; the file set can
+// include globbed Include files, so mtimes alone are not enough).
+func (s *Service) watchSSHConfig(interval time.Duration) {
+	last := s.sshConfigFingerprint()
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for range t.C {
+		fp := s.sshConfigFingerprint()
+		if fp == last {
+			continue
+		}
+		last = fp
+		if res, err := s.SyncSSHConfig(); err != nil {
+			s.logger.Warn("ssh_config sync failed", "err", err)
+		} else if len(res.Added)+len(res.Updated)+len(res.Removed) > 0 {
+			s.logger.Info("ssh_config synced", "added", res.Added, "updated", res.Updated, "removed", res.Removed)
 		}
 	}
-	return res, nil
 }
 
 // resolveJumps turns a ProxyJump spec ("[user@]host[:port],...") into hops,

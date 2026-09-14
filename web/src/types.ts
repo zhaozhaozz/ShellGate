@@ -43,7 +43,8 @@ export interface SSHConfigHost {
   reason?: string;        // why not importable
 }
 export interface SSHConfigListing { path: string; exists: boolean; hosts: SSHConfigHost[] }
-export interface ImportResult { imported: Connection[]; errors?: Record<string, string> }
+// Result of POST /api/ssh-config/sync (also what the server does on its own).
+export interface SSHConfigSyncResult { path: string; added: string[]; updated: string[]; removed: string[]; errors?: Record<string, string>; synced_at: string }
 
 export interface Connection {
   id: string;

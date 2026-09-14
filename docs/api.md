@@ -30,16 +30,18 @@ Types are defined in `internal/model/model.go`; the JSON tags there are the wire
 prompt is needed to open a session. `proxy_jump` is an ssh_config ProxyJump spec (`[user@]host[:port][,...]`) whose hosts are
 resolved through ssh_config at connect time. `alias` marks connections imported from ssh_config.
 
-### Importing hosts from ssh_config
+### ssh_config hosts (synced automatically)
 
-- `GET /api/ssh-config/hosts` → `{"path": "/home/u/.ssh/config", "exists": true, "hosts": SSHConfigHost[]}` where each host is
-  `{alias, hostname, port, user, identity_files: [..], identity_file: "<first existing>", proxy_jump, proxy_command, source,
-  connection_id: "<set when already imported>", importable: bool, reason: "<why not>"}` in file order (wildcard-only `Host`
-  patterns are not listed; `Include`, `Host *` defaults and `%h` tokens are applied).
-- `POST /api/ssh-config/import` `{"aliases": ["web", "db"]}` → `{"imported": Connection[], "errors": {"<alias>": "<message>"}}`.
-  Creates one connection per alias (name = alias, kind ssh, `auth_method` = `key` when an identity file is configured) or
-  refreshes the existing connection with the same `alias`; the accepted host key is kept. Importing never copies key material:
-  the connection references the identity file path.
+The service mirrors the importable hosts of its user's ssh_config (`SHELLGATE_SSH_CONFIG`, default `~/.ssh/config`) into
+connections: at startup and within a few seconds of any change to the file or its `Include`s, one connection per concrete
+`Host` alias is created or refreshed (name = alias, `ssh.alias` set, `auth_method` = `key` when an identity file is configured),
+and alias-bound connections whose Host disappeared are removed. Saved credentials and accepted host keys survive refreshes.
+Hosts using `ProxyCommand` are skipped. Synced connections cannot be deleted through the API (409) and only their credential
+can be edited; the target is owned by ssh_config.
+
+- `GET /api/ssh-config/hosts` → `{"path", "exists", "hosts": [{alias, hostname, port, user, identity_files, identity_file,
+  proxy_jump, proxy_command, source, connection_id, importable, reason}]}` — the resolved view of the file.
+- `POST /api/ssh-config/sync` → `{"path", "added": [alias], "updated": [alias], "removed": [alias], "errors": {alias: reason}, "synced_at"}` — force a reconciliation now.
 
 ### Opening a session (connect flow with in-app authentication)
 

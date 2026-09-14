@@ -4,10 +4,9 @@ import { del, get, post, put } from "../api";
 import { Badge, Empty } from "../components/Bits";
 import { ConnectFlow, credentialNeeded } from "../components/ConnectFlow";
 import { Modal } from "../components/Modal";
-import { SSHConfigImportDialog } from "../components/SSHConfigImportDialog";
 import { useToast } from "../components/Toast";
 import { useEvents } from "../events";
-import type { Connection, ConnectResult, Credential } from "../types";
+import type { Connection, ConnectResult, Credential, SSHConfigListing, SSHConfigSyncResult } from "../types";
 import { envToLines, errMsg, fmtTime, parseEnvLines } from "../util";
 
 const basename = (p: string) => p.split("/").filter(Boolean).pop() ?? p;
@@ -19,55 +18,89 @@ export function Connections() {
   const [err, setErr] = useState("");
   const [editing, setEditing] = useState<Connection | null | "new">(null);
   const [opening, setOpening] = useState<Connection | null>(null);
-  const [importing, setImporting] = useState(false);
+  const [listing, setListing] = useState<SSHConfigListing | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  const [syncErrors, setSyncErrors] = useState<Record<string, string>>({});
 
   const load = useCallback(() => get<Connection[]>("/api/connections").then(setItems).catch((e) => setErr(errMsg(e))), []);
-  useEffect(() => { load(); }, [load]);
+  // The server syncs ssh_config on its own; the listing is only shown so the
+  // user can see the path and why a host was skipped.
+  const loadListing = useCallback(() => get<SSHConfigListing>("/api/ssh-config/hosts").then(setListing).catch(() => setListing(null)), []);
+  useEffect(() => { load(); loadListing(); }, [load, loadListing]);
   useEvents(["connection"], load);
+
+  const sync = async () => {
+    setSyncing(true);
+    try {
+      const r = await post<SSHConfigSyncResult>("/api/ssh-config/sync");
+      toast(`已同步：新增 ${r.added.length}，更新 ${r.updated.length}，移除 ${r.removed.length}`);
+      setSyncErrors(r.errors ?? {});
+      load(); loadListing();
+    } catch (e) { toast(errMsg(e), "err"); } finally { setSyncing(false); }
+  };
 
   const remove = async (c: Connection) => {
     if (!confirm(`删除连接「${c.name}」？已保存的凭据会一起删除。`)) return;
     try { await del(`/api/connections/${encodeURIComponent(c.id)}`); toast("已删除"); load(); } catch (e) { toast(errMsg(e), "err"); }
   };
 
+  const skipped = (listing?.hosts ?? []).filter((h) => !h.importable);
+  const errorAliases = Object.keys(syncErrors);
+
   return (
     <>
       <div className="page-head">
-        <div><h1>连接配置</h1><div className="sub">保存本地 Shell 或 SSH 目标。凭据可以不保存，或加密保存在本服务内；共享给 Agent 的只是连接完成后的会话。</div></div>
-        <div className="actions">
-          <button className="btn" onClick={() => setImporting(true)}>从 ssh_config 导入</button>
-          <button className="btn primary" onClick={() => setEditing("new")}>新建连接</button>
-        </div>
+        <div><h1>连接配置</h1><div className="sub">保存本地 Shell 或 SSH 目标。凭据可以不保存，或加密保存在本服务内；共享给 Agent 的只是连接完成后的会话。<code>~/.ssh/config</code> 中的主机会自动同步为连接（服务端路径显示在下方）。</div></div>
+        <div className="actions"><button className="btn primary" onClick={() => setEditing("new")}>新建连接</button></div>
       </div>
+      {listing && (
+        <div className="note" style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", margin: "0 0 12px" }}>
+          <span>ssh_config：<span className="mono">{listing.path}</span>{!listing.exists && <span style={{ color: "var(--grey)" }}>（文件不存在）</span>}</span>
+          <button className="btn sm" onClick={sync} disabled={syncing}>{syncing ? "同步中…" : "立即同步"}</button>
+          {skipped.length > 0 && (
+            <details>
+              <summary style={{ cursor: "pointer" }}>{skipped.length} 个主机未同步</summary>
+              <ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>
+                {skipped.map((h) => <li key={h.alias}><span className="mono">{h.alias}</span> — {h.reason || "不可导入"}</li>)}
+              </ul>
+            </details>
+          )}
+        </div>
+      )}
+      {errorAliases.length > 0 && (
+        <div className="err">同步时跳过：{errorAliases.map((a) => `${a}（${syncErrors[a]}）`).join("；")}</div>
+      )}
       {err && <div className="err">{err}</div>}
-      {items.length === 0 ? <Empty title="还没有连接配置">新建一个 SSH 或本地 Shell 连接。</Empty> : (
+      {items.length === 0 ? <Empty title="还没有连接配置">新建一个 SSH 或本地 Shell 连接，或在 ssh_config 中添加主机后点击「立即同步」。</Empty> : (
         <div className="tbl-wrap">
           <table>
             <thead><tr><th>名称</th><th>类型</th><th>目标</th><th>认证</th><th>主机密钥</th><th>更新时间</th><th></th></tr></thead>
             <tbody>
-              {items.map((c) => (
-                <tr key={c.id}>
-                  <td><b>{c.name}</b><div className="note mono">{c.id}</div>{c.ssh?.alias && <div><Badge tone="grey">ssh_config: {c.ssh.alias}</Badge></div>}</td>
-                  <td>{c.kind === "ssh" ? <Badge tone="teal">SSH</Badge> : <Badge>本地</Badge>}</td>
-                  <td className="mono">{c.kind === "ssh" && c.ssh ? <>{`${c.ssh.user}@${c.ssh.host}:${c.ssh.port}`}{c.ssh.proxy_jump && <> <Badge tone="grey">跳板 {c.ssh.proxy_jump}</Badge></>}</> : `${c.local?.shell || "$SHELL"}${c.local?.dir ? `  (${c.local.dir})` : ""}`}</td>
-                  <td>{c.kind !== "ssh" ? "-" : c.ssh?.identity_file
-                    ? <span title={c.ssh.identity_file}>私钥文件 · <span className="mono">{basename(c.ssh.identity_file)}</span></span>
-                    : <>{c.ssh?.auth_method === "key" ? "私钥" : "密码"} · {c.has_credential ? <Badge tone="green">已保存</Badge> : <Badge tone="grey">每次输入</Badge>}</>}</td>
-                  <td className="mono note">{c.kind === "ssh" ? (c.ssh?.host_key ? c.ssh.host_key.slice(0, 24) + "…" : "首次连接时确认") : "-"}</td>
-                  <td>{fmtTime(c.updated_at)}</td>
-                  <td className="actions">
-                    <button className="btn sm primary" onClick={() => setOpening(c)}>打开会话</button>
-                    <button className="btn sm" onClick={() => setEditing(c)}>编辑</button>
-                    <button className="btn sm danger" onClick={() => remove(c)}>删除</button>
-                  </td>
-                </tr>
-              ))}
+              {items.map((c) => {
+                const synced = !!c.ssh?.alias;
+                return (
+                  <tr key={c.id}>
+                    <td><b>{c.name}</b><div className="note mono">{c.id}</div>{synced && <div><Badge tone="grey">ssh_config: {c.ssh!.alias}</Badge></div>}</td>
+                    <td>{c.kind === "ssh" ? <Badge tone="teal">SSH</Badge> : <Badge>本地</Badge>}</td>
+                    <td className="mono">{c.kind === "ssh" && c.ssh ? <>{`${c.ssh.user}@${c.ssh.host}:${c.ssh.port}`}{c.ssh.proxy_jump && <> <Badge tone="grey">跳板 {c.ssh.proxy_jump}</Badge></>}</> : `${c.local?.shell || "$SHELL"}${c.local?.dir ? `  (${c.local.dir})` : ""}`}</td>
+                    <td>{c.kind !== "ssh" ? "-" : c.ssh?.identity_file
+                      ? <span title={c.ssh.identity_file}>私钥文件 · <span className="mono">{basename(c.ssh.identity_file)}</span></span>
+                      : <>{c.ssh?.auth_method === "key" ? "私钥" : "密码"} · {c.has_credential ? <Badge tone="green">已保存</Badge> : <Badge tone="grey">每次输入</Badge>}</>}</td>
+                    <td className="mono note">{c.kind === "ssh" ? (c.ssh?.host_key ? c.ssh.host_key.slice(0, 24) + "…" : "首次连接时确认") : "-"}</td>
+                    <td>{fmtTime(c.updated_at)}</td>
+                    <td className="actions">
+                      <button className="btn sm primary" onClick={() => setOpening(c)}>打开会话</button>
+                      <button className="btn sm" onClick={() => setEditing(c)}>{synced ? "凭据" : "编辑"}</button>
+                      <button className="btn sm danger" onClick={() => remove(c)} disabled={synced} title={synced ? "由 ssh_config 自动同步，请在配置文件中删除" : undefined}>删除</button>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
       )}
       {editing && <ConnectionDialog conn={editing === "new" ? null : editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
-      {importing && <SSHConfigImportDialog onClose={() => setImporting(false)} onImported={load} onOpen={(c) => { setImporting(false); setOpening(c); }} />}
       {opening && (
         <ConnectFlow
           title={`打开会话：${opening.name}`}
@@ -82,6 +115,9 @@ export function Connections() {
 }
 
 function ConnectionDialog({ conn, onClose, onSaved }: { conn: Connection | null; onClose: () => void; onSaved: () => void }) {
+  // Connections synced from ssh_config keep their target read-only here; the
+  // dialog only manages the saved credential for them.
+  const synced = !!conn?.ssh?.alias;
   const [name, setName] = useState(conn?.name ?? "");
   const [kind, setKind] = useState<"local" | "ssh">(conn?.kind ?? "ssh");
   const [shell, setShell] = useState(conn?.local?.shell ?? "");
@@ -108,7 +144,7 @@ function ConnectionDialog({ conn, onClose, onSaved }: { conn: Connection | null;
       const body: Record<string, unknown> = { name: name.trim(), kind };
       if (kind === "local") body.local = { shell: shell.trim(), dir: dir.trim() || undefined, env: parseEnvLines(env) };
       else {
-        // alias is preserved so an imported connection stays linked to its ssh_config entry.
+        // alias is preserved so a synced connection stays linked to its ssh_config entry.
         body.ssh = { host: host.trim(), port: Number(port) || 22, user: user.trim(), auth_method: auth,
           identity_file: identityFile.trim() || undefined, proxy_jump: proxyJump.trim() || undefined, alias: conn?.ssh?.alias || undefined };
         const cred: Credential = {};
@@ -124,13 +160,15 @@ function ConnectionDialog({ conn, onClose, onSaved }: { conn: Connection | null;
     } catch (x) { setErr(errMsg(x)); } finally { setBusy(false); }
   };
 
+  const title = !conn ? "新建连接" : synced ? `凭据：${conn.name}` : `编辑连接：${conn.name}`;
   return (
-    <Modal title={conn ? `编辑连接：${conn.name}` : "新建连接"} onClose={onClose} foot={<>
+    <Modal title={title} onClose={onClose} foot={<>
       <button className="btn" onClick={onClose}>取消</button>
       <button className="btn primary" type="submit" form="conn-form" disabled={busy || !name.trim() || (kind === "ssh" && (!host.trim() || !user.trim()))}>{busy ? "保存中…" : "保存"}</button>
     </>}>
       <form id="conn-form" onSubmit={submit}>
-        <div className="field"><label>名称</label><input type="text" value={name} onChange={(e) => setName(e.target.value)} autoFocus /></div>
+        {synced && <div className="field"><span className="hint">目标信息来自 ssh_config，自动同步；这里只能保存或清除凭据。</span></div>}
+        <div className="field"><label>名称</label><input type="text" value={name} onChange={(e) => setName(e.target.value)} autoFocus={!synced} disabled={synced} /></div>
         <div className="field">
           <label>类型</label>
           <div className="choice">
@@ -147,10 +185,10 @@ function ConnectionDialog({ conn, onClose, onSaved }: { conn: Connection | null;
         ) : (
           <>
             <div className="inline">
-              <div className="field" style={{ flex: 2 }}><label>主机</label><input type="text" value={host} onChange={(e) => setHost(e.target.value)} placeholder="example.com 或 IP" /></div>
-              <div className="field" style={{ width: 110 }}><label>端口</label><input type="number" value={port} onChange={(e) => setPort(e.target.value)} /></div>
+              <div className="field" style={{ flex: 2 }}><label>主机</label><input type="text" value={host} onChange={(e) => setHost(e.target.value)} placeholder="example.com 或 IP" disabled={synced} /></div>
+              <div className="field" style={{ width: 110 }}><label>端口</label><input type="number" value={port} onChange={(e) => setPort(e.target.value)} disabled={synced} /></div>
             </div>
-            <div className="field"><label>用户名</label><input type="text" value={user} onChange={(e) => setUser(e.target.value)} /></div>
+            <div className="field"><label>用户名</label><input type="text" value={user} onChange={(e) => setUser(e.target.value)} disabled={synced} /></div>
             <div className="field">
               <label>认证方式</label>
               <div className="choice">
@@ -160,19 +198,19 @@ function ConnectionDialog({ conn, onClose, onSaved }: { conn: Connection | null;
               <span className="hint">服务器要求 MFA / 验证码时，会在连接时弹出输入框，由你在浏览器里完成。</span>
             </div>
             {auth === "password"
-              ? <div className="field"><label>密码{conn?.has_credential ? "（留空保持已保存的凭据）" : ""}</label><input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" /></div>
+              ? <div className="field"><label>密码{conn?.has_credential ? "（留空保持已保存的凭据）" : ""}</label><input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" autoFocus={synced} /></div>
               : <>
                 <div className="field"><label>私钥（PEM）{identityFile.trim() ? "（可选，已填写私钥文件路径）" : conn?.has_credential ? "（留空保持已保存的凭据）" : ""}</label><textarea value={privateKey} onChange={(e) => setPrivateKey(e.target.value)} placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" /></div>
                 <div className="field"><label>私钥口令（可选）</label><input type="password" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} autoComplete="new-password" /></div>
               </>}
             <div className="field">
               <label>私钥文件路径（服务端）</label>
-              <input type="text" value={identityFile} onChange={(e) => setIdentityFile(e.target.value)} placeholder="~/.ssh/id_ed25519" />
-              <span className="hint">填写 ShellGate 所在主机上的私钥路径（如 ~/.ssh/id_ed25519）；连接时由服务读取，不会通过 API 返回。留空则使用上面粘贴或保存的凭据。</span>
+              <input type="text" value={identityFile} onChange={(e) => setIdentityFile(e.target.value)} placeholder="~/.ssh/id_ed25519" disabled={synced} />
+              {!synced && <span className="hint">填写 ShellGate 所在主机上的私钥路径（如 ~/.ssh/id_ed25519）；连接时由服务读取，不会通过 API 返回。留空则使用上面粘贴或保存的凭据。</span>}
             </div>
             <div className="field">
               <label>跳板机（ProxyJump）</label>
-              <input type="text" value={proxyJump} onChange={(e) => setProxyJump(e.target.value)} placeholder="[user@]host[:port]，可用 ssh_config 中的别名" />
+              <input type="text" value={proxyJump} onChange={(e) => setProxyJump(e.target.value)} placeholder="[user@]host[:port]，可用 ssh_config 中的别名" disabled={synced} />
             </div>
             <div className="field">
               <label className="inline" style={{ fontWeight: 600 }}><input type="checkbox" checked={save} onChange={(e) => setSave(e.target.checked)} /> 加密保存凭据在本服务内</label>

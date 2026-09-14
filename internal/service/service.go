@@ -105,6 +105,9 @@ type Service struct {
 	pwHash   string
 	cookies  map[string]time.Time
 	failures map[string][]time.Time
+
+	syncMu   sync.Mutex
+	lastSync SyncResult
 }
 
 func New(cfg config.Config, st *store.Store, box *secret.Box, version string, logger *slog.Logger) (*Service, error) {
@@ -141,6 +144,13 @@ func New(cfg config.Config, st *store.Store, box *secret.Box, version string, lo
 	}
 	go s.worker()
 	go s.housekeeping()
+	// Mirror ssh_config hosts into connections now and whenever the file changes.
+	if res, err := s.SyncSSHConfig(); err != nil {
+		logger.Warn("ssh_config sync failed", "path", cfg.SSHConfig, "err", err)
+	} else {
+		logger.Info("ssh_config synced", "path", cfg.SSHConfig, "added", len(res.Added), "updated", len(res.Updated), "removed", len(res.Removed), "skipped", len(res.Errors))
+	}
+	go s.watchSSHConfig(5 * time.Second)
 	return s, nil
 }
 

@@ -172,7 +172,15 @@ func (s *Service) UpdateConnection(id string, in ConnectionInput) (model.Connect
 	if err := in.validate(); err != nil {
 		return c, err
 	}
-	c.Name, c.Kind, c.Local, c.SSH = in.Name, in.Kind, in.Local, in.SSH
+	if c.SSH != nil && c.SSH.Alias != "" {
+		// Synced from ssh_config: the target is owned by the config file;
+		// only the saved credential can change here.
+		if in.Kind != model.KindSSH {
+			return c, errf(409, "invalid", "该连接由 ssh_config 自动同步，只能修改凭据")
+		}
+	} else {
+		c.Name, c.Kind, c.Local, c.SSH = in.Name, in.Kind, in.Local, in.SSH
+	}
 	var cred []byte // nil = keep
 	if in.ClearCredential {
 		cred = []byte{}
@@ -192,8 +200,12 @@ func (s *Service) UpdateConnection(id string, in ConnectionInput) (model.Connect
 }
 
 func (s *Service) DeleteConnection(id string) error {
-	if _, err := s.GetConnection(id); err != nil {
+	c, err := s.GetConnection(id)
+	if err != nil {
 		return err
+	}
+	if c.SSH != nil && c.SSH.Alias != "" {
+		return errf(409, "invalid", "该连接由 ssh_config 自动同步；请在 ssh_config 中删除 Host %q", c.SSH.Alias)
 	}
 	if err := s.store.DeleteConnection(id); err != nil {
 		return err

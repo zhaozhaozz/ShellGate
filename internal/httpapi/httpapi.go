@@ -60,7 +60,7 @@ func New(svc *service.Service, mcpHandler http.Handler, static fs.FS, logger *sl
 	human.HandleFunc("DELETE /connections/{id}", a.deleteConnection)
 	human.HandleFunc("POST /connections/{id}/sessions", a.openFromConnection)
 	human.HandleFunc("GET /ssh-config/hosts", a.sshConfigHosts)
-	human.HandleFunc("POST /ssh-config/import", a.sshConfigImport)
+	human.HandleFunc("POST /ssh-config/sync", a.sshConfigSync)
 	human.HandleFunc("POST /connect-attempts/{id}", a.answerAttempt)
 	human.HandleFunc("GET /sessions", a.listSessions)
 	human.HandleFunc("POST /sessions", a.openLocal)
@@ -310,19 +310,8 @@ func (a *API) sshConfigHosts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, res)
 }
 
-func (a *API) sshConfigImport(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Aliases []string `json:"aliases"`
-	}
-	if err := decode(r, &in); err != nil {
-		writeErr(w, err)
-		return
-	}
-	if len(in.Aliases) == 0 {
-		writeErr(w, &service.Error{Code: "invalid", Status: 400, Message: "aliases is required"})
-		return
-	}
-	res, err := a.svc.ImportSSHConfigHosts(in.Aliases)
+func (a *API) sshConfigSync(w http.ResponseWriter, r *http.Request) {
+	res, err := a.svc.SyncSSHConfig()
 	if err != nil {
 		writeErr(w, err)
 		return
