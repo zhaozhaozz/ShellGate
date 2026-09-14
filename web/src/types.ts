@@ -16,7 +16,34 @@ export const ALL_CAPABILITIES: Capability[] = ["observe", "exec", "interact", "a
 export const TERMINAL_OP_STATES: OpState[] = ["completed", "failed", "denied", "cancelled", "unknown"];
 
 export interface LocalConfig { shell: string; dir?: string; env?: Record<string, string> }
-export interface SSHConfig { host: string; port: number; user: string; auth_method: string; host_key?: string }
+export interface SSHConfig {
+  host: string;
+  port: number;
+  user: string;
+  auth_method: string;
+  host_key?: string;
+  identity_file?: string; // private-key path on the ShellGate host, read at connect time
+  proxy_jump?: string;    // ssh_config ProxyJump spec, resolved through ssh_config at connect time
+  alias?: string;         // set when imported from ssh_config
+}
+
+// One host resolved from the service user's ssh_config (GET /api/ssh-config/hosts).
+export interface SSHConfigHost {
+  alias: string;
+  hostname: string;
+  port: number;
+  user: string;
+  identity_files?: string[];
+  identity_file?: string; // first existing identity file
+  proxy_jump?: string;
+  proxy_command?: string;
+  source?: string;
+  connection_id?: string; // set when already imported
+  importable: boolean;
+  reason?: string;        // why not importable
+}
+export interface SSHConfigListing { path: string; exists: boolean; hosts: SSHConfigHost[] }
+export interface ImportResult { imported: Connection[]; errors?: Record<string, string> }
 
 export interface Connection {
   id: string;

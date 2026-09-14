@@ -15,6 +15,7 @@ type Config struct {
 	TLSKey    string
 	SSHListen string // agent SSH ingress bind address; empty disables
 	SSHHost   string // host name advertised in tickets for the SSH ingress
+	SSHConfig string // OpenSSH client config to import hosts from (default ~/.ssh/config of the service user)
 	LogLevel  string
 }
 
@@ -35,7 +36,13 @@ func Load() Config {
 		TLSKey:    os.Getenv("SHELLGATE_TLS_KEY"),
 		SSHListen: env("SHELLGATE_SSH_LISTEN", ":2222"),
 		SSHHost:   os.Getenv("SHELLGATE_SSH_HOST"),
+		SSHConfig: os.Getenv("SHELLGATE_SSH_CONFIG"),
 		LogLevel:  env("SHELLGATE_LOG_LEVEL", "info"),
+	}
+	if c.SSHConfig == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			c.SSHConfig = filepath.Join(home, ".ssh", "config")
+		}
 	}
 	if c.SSHListen == "off" || c.SSHListen == "0" {
 		c.SSHListen = ""

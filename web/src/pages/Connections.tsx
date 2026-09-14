@@ -4,10 +4,13 @@ import { del, get, post, put } from "../api";
 import { Badge, Empty } from "../components/Bits";
 import { ConnectFlow, credentialNeeded } from "../components/ConnectFlow";
 import { Modal } from "../components/Modal";
+import { SSHConfigImportDialog } from "../components/SSHConfigImportDialog";
 import { useToast } from "../components/Toast";
 import { useEvents } from "../events";
 import type { Connection, ConnectResult, Credential } from "../types";
 import { envToLines, errMsg, fmtTime, parseEnvLines } from "../util";
+
+const basename = (p: string) => p.split("/").filter(Boolean).pop() ?? p;
 
 export function Connections() {
   const nav = useNavigate();
@@ -16,6 +19,7 @@ export function Connections() {
   const [err, setErr] = useState("");
   const [editing, setEditing] = useState<Connection | null | "new">(null);
   const [opening, setOpening] = useState<Connection | null>(null);
+  const [importing, setImporting] = useState(false);
 
   const load = useCallback(() => get<Connection[]>("/api/connections").then(setItems).catch((e) => setErr(errMsg(e))), []);
   useEffect(() => { load(); }, [load]);
@@ -30,7 +34,10 @@ export function Connections() {
     <>
       <div className="page-head">
         <div><h1>连接配置</h1><div className="sub">保存本地 Shell 或 SSH 目标。凭据可以不保存，或加密保存在本服务内；共享给 Agent 的只是连接完成后的会话。</div></div>
-        <div className="actions"><button className="btn primary" onClick={() => setEditing("new")}>新建连接</button></div>
+        <div className="actions">
+          <button className="btn" onClick={() => setImporting(true)}>从 ssh_config 导入</button>
+          <button className="btn primary" onClick={() => setEditing("new")}>新建连接</button>
+        </div>
       </div>
       {err && <div className="err">{err}</div>}
       {items.length === 0 ? <Empty title="还没有连接配置">新建一个 SSH 或本地 Shell 连接。</Empty> : (
@@ -40,10 +47,12 @@ export function Connections() {
             <tbody>
               {items.map((c) => (
                 <tr key={c.id}>
-                  <td><b>{c.name}</b><div className="note mono">{c.id}</div></td>
+                  <td><b>{c.name}</b><div className="note mono">{c.id}</div>{c.ssh?.alias && <div><Badge tone="grey">ssh_config: {c.ssh.alias}</Badge></div>}</td>
                   <td>{c.kind === "ssh" ? <Badge tone="teal">SSH</Badge> : <Badge>本地</Badge>}</td>
-                  <td className="mono">{c.kind === "ssh" && c.ssh ? `${c.ssh.user}@${c.ssh.host}:${c.ssh.port}` : `${c.local?.shell || "$SHELL"}${c.local?.dir ? `  (${c.local.dir})` : ""}`}</td>
-                  <td>{c.kind === "ssh" ? <>{c.ssh?.auth_method === "key" ? "私钥" : "密码"} · {c.has_credential ? <Badge tone="green">已保存</Badge> : <Badge tone="grey">每次输入</Badge>}</> : "-"}</td>
+                  <td className="mono">{c.kind === "ssh" && c.ssh ? <>{`${c.ssh.user}@${c.ssh.host}:${c.ssh.port}`}{c.ssh.proxy_jump && <> <Badge tone="grey">跳板 {c.ssh.proxy_jump}</Badge></>}</> : `${c.local?.shell || "$SHELL"}${c.local?.dir ? `  (${c.local.dir})` : ""}`}</td>
+                  <td>{c.kind !== "ssh" ? "-" : c.ssh?.identity_file
+                    ? <span title={c.ssh.identity_file}>私钥文件 · <span className="mono">{basename(c.ssh.identity_file)}</span></span>
+                    : <>{c.ssh?.auth_method === "key" ? "私钥" : "密码"} · {c.has_credential ? <Badge tone="green">已保存</Badge> : <Badge tone="grey">每次输入</Badge>}</>}</td>
                   <td className="mono note">{c.kind === "ssh" ? (c.ssh?.host_key ? c.ssh.host_key.slice(0, 24) + "…" : "首次连接时确认") : "-"}</td>
                   <td>{fmtTime(c.updated_at)}</td>
                   <td className="actions">
@@ -58,10 +67,11 @@ export function Connections() {
         </div>
       )}
       {editing && <ConnectionDialog conn={editing === "new" ? null : editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
+      {importing && <SSHConfigImportDialog onClose={() => setImporting(false)} onImported={load} onOpen={(c) => { setImporting(false); setOpening(c); }} />}
       {opening && (
         <ConnectFlow
           title={`打开会话：${opening.name}`}
-          askCredential={credentialNeeded(opening.kind, opening.ssh?.auth_method, opening.has_credential)}
+          askCredential={credentialNeeded(opening.kind, opening.ssh?.auth_method, opening.has_credential, opening.ssh?.identity_file)}
           begin={(cred?: Credential) => post<ConnectResult>(`/api/connections/${encodeURIComponent(opening.id)}/sessions`, cred ? { credential: cred } : {})}
           onDone={(s) => { setOpening(null); toast("会话已建立"); nav(`/sessions/${s.id}`); }}
           onCancel={() => setOpening(null)}
@@ -81,6 +91,8 @@ function ConnectionDialog({ conn, onClose, onSaved }: { conn: Connection | null;
   const [port, setPort] = useState(String(conn?.ssh?.port ?? 22));
   const [user, setUser] = useState(conn?.ssh?.user ?? "");
   const [auth, setAuth] = useState(conn?.ssh?.auth_method ?? "password");
+  const [identityFile, setIdentityFile] = useState(conn?.ssh?.identity_file ?? "");
+  const [proxyJump, setProxyJump] = useState(conn?.ssh?.proxy_jump ?? "");
   const [password, setPassword] = useState("");
   const [privateKey, setPrivateKey] = useState("");
   const [passphrase, setPassphrase] = useState("");
@@ -96,7 +108,9 @@ function ConnectionDialog({ conn, onClose, onSaved }: { conn: Connection | null;
       const body: Record<string, unknown> = { name: name.trim(), kind };
       if (kind === "local") body.local = { shell: shell.trim(), dir: dir.trim() || undefined, env: parseEnvLines(env) };
       else {
-        body.ssh = { host: host.trim(), port: Number(port) || 22, user: user.trim(), auth_method: auth };
+        // alias is preserved so an imported connection stays linked to its ssh_config entry.
+        body.ssh = { host: host.trim(), port: Number(port) || 22, user: user.trim(), auth_method: auth,
+          identity_file: identityFile.trim() || undefined, proxy_jump: proxyJump.trim() || undefined, alias: conn?.ssh?.alias || undefined };
         const cred: Credential = {};
         if (auth === "password" && password) cred.password = password;
         if (auth === "key" && privateKey) { cred.private_key = privateKey; if (passphrase) cred.passphrase = passphrase; }
@@ -148,9 +162,18 @@ function ConnectionDialog({ conn, onClose, onSaved }: { conn: Connection | null;
             {auth === "password"
               ? <div className="field"><label>密码{conn?.has_credential ? "（留空保持已保存的凭据）" : ""}</label><input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" /></div>
               : <>
-                <div className="field"><label>私钥（PEM）{conn?.has_credential ? "（留空保持已保存的凭据）" : ""}</label><textarea value={privateKey} onChange={(e) => setPrivateKey(e.target.value)} placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" /></div>
+                <div className="field"><label>私钥（PEM）{identityFile.trim() ? "（可选，已填写私钥文件路径）" : conn?.has_credential ? "（留空保持已保存的凭据）" : ""}</label><textarea value={privateKey} onChange={(e) => setPrivateKey(e.target.value)} placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" /></div>
                 <div className="field"><label>私钥口令（可选）</label><input type="password" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} autoComplete="new-password" /></div>
               </>}
+            <div className="field">
+              <label>私钥文件路径（服务端）</label>
+              <input type="text" value={identityFile} onChange={(e) => setIdentityFile(e.target.value)} placeholder="~/.ssh/id_ed25519" />
+              <span className="hint">填写 ShellGate 所在主机上的私钥路径（如 ~/.ssh/id_ed25519）；连接时由服务读取，不会通过 API 返回。留空则使用上面粘贴或保存的凭据。</span>
+            </div>
+            <div className="field">
+              <label>跳板机（ProxyJump）</label>
+              <input type="text" value={proxyJump} onChange={(e) => setProxyJump(e.target.value)} placeholder="[user@]host[:port]，可用 ssh_config 中的别名" />
+            </div>
             <div className="field">
               <label className="inline" style={{ fontWeight: 600 }}><input type="checkbox" checked={save} onChange={(e) => setSave(e.target.checked)} /> 加密保存凭据在本服务内</label>
               <span className="hint">不保存时每次打开会话都需要重新输入。凭据永远不会通过 API 返回，也不会交给 Agent。</span>

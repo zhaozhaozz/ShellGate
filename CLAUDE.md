@@ -11,6 +11,7 @@ Shared shell sessions for humans and AI agents (Go backend + React/xterm UI). Re
 - Sensitive-mode output must never enter the ring buffer, op capture, audit or logs. The only path is the human WebSocket sinks.
 - Secrets at rest: grant tokens and the UI password are stored as SHA-256 hashes; SSH credentials are AES-GCM sealed with `data/master.key`.
 - Completion detection is the OSC 133;D marker (`internal/term/marker.go`). Do not add heuristics that guess completion from prompt text.
+- ssh_config import (`internal/sshconfig`, `service/sshimport.go`) never copies key material: connections reference `identity_file` paths that `term.DialSSH` reads at connect time, and `proxy_jump` hops are resolved through the same config. Keep the parser deterministic (no `ssh -G` shell-outs).
 
 ## Commands
 

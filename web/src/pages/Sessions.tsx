@@ -78,7 +78,7 @@ export function Sessions() {
       {opening && (
         <ConnectFlow
           title={`打开会话：${opening.name}`}
-          askCredential={credentialNeeded(opening.kind, opening.ssh?.auth_method, opening.has_credential)}
+          askCredential={credentialNeeded(opening.kind, opening.ssh?.auth_method, opening.has_credential, opening.ssh?.identity_file)}
           begin={(cred?: Credential) => post<ConnectResult>(`/api/connections/${encodeURIComponent(opening.id)}/sessions`, cred ? { credential: cred } : {})}
           onDone={(s) => { setOpening(null); toast("会话已建立"); nav(`/sessions/${s.id}`); }}
           onCancel={() => setOpening(null)}

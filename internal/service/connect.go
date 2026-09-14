@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -119,6 +120,11 @@ func (in *ConnectionInput) validate() error {
 		}
 		if in.SSH.AuthMethod == "" {
 			in.SSH.AuthMethod = "password"
+		}
+		if f := strings.TrimSpace(in.SSH.IdentityFile); strings.HasPrefix(f, "~/") {
+			if home, err := os.UserHomeDir(); err == nil {
+				in.SSH.IdentityFile = filepath.Join(home, f[2:])
+			}
 		}
 	default:
 		return errf(400, "invalid", "kind must be local or ssh")
@@ -355,7 +361,20 @@ func (s *Service) startSSHAttempt(sess *session.Session, c model.Connection, pro
 			Password: cred.Password, PrivateKey: cred.PrivateKey, Passphrase: cred.Passphrase,
 			Cols: v.Cols, Rows: v.Rows, KnownHosts: filepath.Join(s.cfg.DataDir, "known_hosts"), Interactor: a,
 		}
-		b, fp, err := term.DialSSH(ctx, opts)
+		// A key file on the ShellGate host (ssh_config IdentityFile) is used
+		// when no inline key was saved or provided.
+		if opts.PrivateKey == "" && c.SSH.IdentityFile != "" {
+			opts.IdentityFile = c.SSH.IdentityFile
+		}
+		jumps, err := s.resolveJumps(c.SSH.ProxyJump, *c.SSH)
+		if err == nil {
+			opts.Jumps = jumps
+		}
+		var b term.Backend
+		var fp string
+		if err == nil {
+			b, fp, err = term.DialSSH(ctx, opts)
+		}
 		if err != nil {
 			sess.Fail(err.Error())
 			s.Audit(model.AuditEvent{Type: "session.connect_fail", SessionID: sess.ID(), Agent: "human", Detail: map[string]any{"error": err.Error()}})

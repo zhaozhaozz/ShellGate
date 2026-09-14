@@ -16,7 +16,13 @@ S=./bin/sgsh
 export XDG_CONFIG_HOME=$PWD/$DIR/xdg
 
 [ -x bin/shellgate ] && [ -x bin/sgsh ] || { echo "build first: make server"; exit 1; }
-SHELLGATE_LISTEN=127.0.0.1:$PORT SHELLGATE_SSH_LISTEN=127.0.0.1:$SSHPORT SHELLGATE_DATA_DIR=$DIR/data \
+# Upstream sshd port and an ssh_config describing it (used by the import checks below).
+UPPORT=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
+ssh-keygen -q -t ed25519 -N '' -f "$DIR/key" -C smoke
+mkdir -p "$DIR/sshcfg.d"
+printf 'Host smoke-up\n  HostName 127.0.0.1\n  Port %s\n\nHost smoke-jump\n  HostName 127.0.0.1\n  Port %s\n  ProxyJump smoke-up\n\nHost smoke-cmd\n  HostName 127.0.0.1\n  ProxyCommand nc %%h %%p\n' "$UPPORT" "$UPPORT" > "$DIR/sshcfg.d/hosts"
+printf 'Include %s/sshcfg.d/*\n\nHost *\n  User %s\n  IdentityFile %s/key\n' "$PWD/$DIR" "${USER:-test}" "$PWD/$DIR" > "$DIR/ssh_config"
+SHELLGATE_LISTEN=127.0.0.1:$PORT SHELLGATE_SSH_LISTEN=127.0.0.1:$SSHPORT SHELLGATE_DATA_DIR=$DIR/data SHELLGATE_SSH_CONFIG=$PWD/$DIR/ssh_config \
 SHELLGATE_PASSWORD=smokepass SHELLGATE_PUBLIC_URL=$B ./bin/shellgate serve >"$DIR/server.log" 2>&1 &
 PID=$!
 trap 'kill $PID 2>/dev/null || true' EXIT
@@ -99,7 +105,6 @@ check "secret absent from server log" "$(grep -c TOPSECRET "$DIR/server.log" || 
 human -d '{"action":"release"}' "$B/api/sessions/$SID/control" >/dev/null
 
 # --- SSH ingress with a registered key
-ssh-keygen -q -t ed25519 -N '' -f "$DIR/key" -C smoke
 python3 -c "import json;print(json.dumps({'session_id':'$SID','agent_name':'ssh-agent','capabilities':['observe','exec'],'expires_in':600,'ssh_public_key':open('$DIR/key.pub').read().strip()}))" > "$DIR/g2.json"
 human -d @"$DIR/g2.json" "$B/api/grants" >/dev/null
 SSH="ssh -i $DIR/key -o StrictHostKeyChecking=no -o UserKnownHostsFile=$DIR/kh -o IdentitiesOnly=yes -o LogLevel=ERROR -p $SSHPORT ssh-agent@127.0.0.1"
@@ -117,7 +122,6 @@ check "mcp requires token" "$(curl -s -o /dev/null -w '%{http_code}' -H "$J" -d 
 # --- upstream SSH: throwaway sshd under this user (skipped when sshd is missing)
 if command -v sshd >/dev/null || [ -x /usr/sbin/sshd ]; then
   SSHD=$(command -v sshd || echo /usr/sbin/sshd); SD=$PWD/$DIR/sshd; mkdir -p "$SD"
-  UPPORT=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
   ssh-keygen -q -t ed25519 -N '' -f "$SD/hostkey"; cp "$DIR/key.pub" "$SD/authorized_keys"
   printf 'Port %s\nListenAddress 127.0.0.1\nHostKey %s/hostkey\nPidFile %s/sshd.pid\nAuthorizedKeysFile %s/authorized_keys\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\nLogLevel ERROR\n' "$UPPORT" "$SD" "$SD" "$SD" > "$SD/sshd_config"
   "$SSHD" -f "$SD/sshd_config"; sleep 0.5
@@ -136,6 +140,23 @@ if command -v sshd >/dev/null || [ -x /usr/sbin/sshd ]; then
   human -d '{"action":"release"}' "$B/api/sessions/$USID/control" >/dev/null
   check "agent exec over upstream ssh" "$(SHELLGATE_URL=$B SHELLGATE_TOKEN=$UTOK $S exec 'echo $SSH_CONNECTION | cut -d" " -f4' 2>/dev/null)" "$UPPORT"
   check "known host reopens without challenge" "$(human -d '{"name":"up2"}' "$B/api/connections/$CID/sessions" | jq "bool(d.get('session')) and not d.get('challenge')")" True
+
+  # ssh_config import: Include + Host * defaults + identity file + ProxyJump + unsupported ProxyCommand
+  L=$(human "$B/api/ssh-config/hosts")
+  check "ssh_config hosts listed" "$(echo "$L" | jq "[h['alias'] for h in d['hosts']]")" "['smoke-up', 'smoke-jump', 'smoke-cmd']"
+  check "ssh_config defaults and identity resolved" "$(echo "$L" | jq "[(h['user'],h['port'],h['identity_file'].endswith('/key')) for h in d['hosts'] if h['alias']=='smoke-up'][0]")" "('${USER:-test}', $UPPORT, True)"
+  check "ProxyCommand host not importable" "$(echo "$L" | jq "[h['importable'] for h in d['hosts'] if h['alias']=='smoke-cmd'][0]")" False
+  IMP=$(human -d '{"aliases":["smoke-up","smoke-jump","smoke-cmd"]}' "$B/api/ssh-config/import")
+  check "import creates connections" "$(echo "$IMP" | jq "sorted(c['name'] for c in d['imported'])")" "['smoke-jump', 'smoke-up']"
+  check "import reports unsupported host" "$(echo "$IMP" | jq "sorted(d['errors'])")" "['smoke-cmd']"
+  check "import is idempotent" "$(human -d '{"aliases":["smoke-up"]}' "$B/api/ssh-config/import" >/dev/null; human "$B/api/connections" | jq "len([c for c in d if c['name']=='smoke-up'])")" 1
+  UPC=$(echo "$IMP" | jq "[c['id'] for c in d['imported'] if c['name']=='smoke-up'][0]")
+  check "imported connection uses key file" "$(echo "$IMP" | jq "[(c['ssh']['auth_method'], c['ssh']['identity_file'].endswith('/key'), c['ssh']['alias']) for c in d['imported'] if c['name']=='smoke-up'][0]")" "('key', True, 'smoke-up')"
+  check "open imported host directly (known key, no prompt)" "$(human -d '{"name":"up-import"}' "$B/api/connections/$UPC/sessions" | jq "(d.get('session') or {}).get('state')")" running
+  JC=$(echo "$IMP" | jq "[c['id'] for c in d['imported'] if c['name']=='smoke-jump'][0]")
+  RJ=$(human -d '{"name":"up-jump"}' "$B/api/connections/$JC/sessions")
+  check "open host through ProxyJump" "$(echo "$RJ" | jq "(d.get('session') or {}).get('state')")" running
+  check "session label shows jump" "$(echo "$RJ" | jq "'via' in (d.get('session') or {}).get('target','')")" True
   kill "$(cat "$SD/sshd.pid")"; rm -f "$SD/hostkey" "$SD/hostkey.pub"; ssh-keygen -q -t ed25519 -N '' -f "$SD/hostkey"; "$SSHD" -f "$SD/sshd_config"; sleep 0.5
   R=$(human -d '{"name":"up3"}' "$B/api/connections/$CID/sessions")
   check "changed host key is flagged" "$(echo "$R" | jq "(d.get('challenge') or {}).get('changed')")" True

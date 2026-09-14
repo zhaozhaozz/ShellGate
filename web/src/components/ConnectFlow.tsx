@@ -137,8 +137,9 @@ export function ConnectFlow({ title, askCredential, begin, onDone, onCancel }: C
 }
 
 // credentialNeeded says which credential the UI must collect before opening a
-// session on a connection: none for local shells or when one is saved.
-export function credentialNeeded(kind: string, authMethod: string | undefined, hasCredential: boolean): "password" | "key" | null {
-  if (kind !== "ssh" || hasCredential) return null;
+// session on a connection: none for local shells, when one is saved, or when
+// the connection references an identity file the server reads itself.
+export function credentialNeeded(kind: string, authMethod: string | undefined, hasCredential: boolean, identityFile?: string): "password" | "key" | null {
+  if (kind !== "ssh" || hasCredential || identityFile) return null;
   return authMethod === "key" ? "key" : "password";
 }

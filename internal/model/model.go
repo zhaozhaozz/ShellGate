@@ -115,11 +115,14 @@ type LocalConfig struct {
 }
 
 type SSHConfig struct {
-	Host       string `json:"host"`
-	Port       int    `json:"port"`
-	User       string `json:"user"`
-	AuthMethod string `json:"auth_method"`        // "password" | "key"
-	HostKey    string `json:"host_key,omitempty"` // accepted host key fingerprint (SHA256:...); empty until first confirm
+	Host         string `json:"host"`
+	Port         int    `json:"port"`
+	User         string `json:"user"`
+	AuthMethod   string `json:"auth_method"`             // "password" | "key"
+	HostKey      string `json:"host_key,omitempty"`      // accepted host key fingerprint (SHA256:...); empty until first confirm
+	IdentityFile string `json:"identity_file,omitempty"` // private key path on the ShellGate host, read at connect time (never returned decrypted)
+	ProxyJump    string `json:"proxy_jump,omitempty"`    // ssh_config ProxyJump: [user@]host[:port][,...]; hosts are resolved through ssh_config
+	Alias        string `json:"alias,omitempty"`         // ssh_config Host alias this connection was imported from
 }
 
 // Credential is the secret half of a connection. Stored AES-GCM encrypted.
