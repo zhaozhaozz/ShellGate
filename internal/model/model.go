@@ -121,8 +121,31 @@ type SSHConfig struct {
 	AuthMethod   string `json:"auth_method"`             // "password" | "key"
 	HostKey      string `json:"host_key,omitempty"`      // accepted host key fingerprint (SHA256:...); empty until first confirm
 	IdentityFile string `json:"identity_file,omitempty"` // private key path on the ShellGate host, read at connect time (never returned decrypted)
+	KeyID        string `json:"key_id,omitempty"`        // managed key pair (see KeyPair); takes precedence over IdentityFile
 	ProxyJump    string `json:"proxy_jump,omitempty"`    // ssh_config ProxyJump: [user@]host[:port][,...]; hosts are resolved through ssh_config
 	Alias        string `json:"alias,omitempty"`         // ssh_config Host alias this connection was imported from
+}
+
+// KeyPair is an SSH key pair managed by ShellGate. The private key (and an
+// optionally saved passphrase) is stored sealed and never returned.
+type KeyPair struct {
+	ID              string    `json:"id"`
+	Name            string    `json:"name"`
+	Type            string    `json:"type"`       // ssh-ed25519, ssh-rsa, ...
+	PublicKey       string    `json:"public_key"` // authorized_keys line
+	Fingerprint     string    `json:"fingerprint"`
+	Source          string    `json:"source"` // generated | file | pasted
+	Path            string    `json:"path,omitempty"`
+	HasPassphrase   bool      `json:"has_passphrase"`
+	PassphraseSaved bool      `json:"passphrase_saved"`
+	UsedBy          int       `json:"used_by"`
+	CreatedAt       time.Time `json:"created_at"`
+}
+
+// KeyMaterial is the sealed part of a KeyPair.
+type KeyMaterial struct {
+	PrivateKey string `json:"private_key"`
+	Passphrase string `json:"passphrase,omitempty"`
 }
 
 // Credential is the secret half of a connection. Stored AES-GCM encrypted.

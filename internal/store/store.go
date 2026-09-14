@@ -65,6 +65,10 @@ CREATE TABLE IF NOT EXISTS ops (
   exit_code INTEGER, error TEXT NOT NULL DEFAULT '', output_len INTEGER NOT NULL DEFAULT 0, truncated INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL, started_at TEXT, finished_at TEXT);
 CREATE INDEX IF NOT EXISTS ops_session ON ops(session_id, created_at);
+CREATE TABLE IF NOT EXISTS keys (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL, public_key TEXT NOT NULL, fingerprint TEXT NOT NULL,
+  source TEXT NOT NULL, path TEXT NOT NULL DEFAULT '', has_passphrase INTEGER NOT NULL DEFAULT 0,
+  passphrase_saved INTEGER NOT NULL DEFAULT 0, private_enc BLOB NOT NULL, created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS web_sessions (
   token_hash TEXT PRIMARY KEY, pw_hash TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS audit (
@@ -160,6 +164,70 @@ func (s *Store) DeleteAllWebSessions() error {
 
 func (s *Store) PurgeWebSessions(now time.Time) {
 	_, _ = s.db.Exec(`DELETE FROM web_sessions WHERE expires_at < ?`, ts(now))
+}
+
+// ---- key pairs ----
+
+const keyCols = `id,name,type,public_key,fingerprint,source,path,has_passphrase,passphrase_saved,created_at`
+
+func scanKey(r scanner) (model.KeyPair, error) {
+	var k model.KeyPair
+	var created string
+	if err := r.Scan(&k.ID, &k.Name, &k.Type, &k.PublicKey, &k.Fingerprint, &k.Source, &k.Path, &k.HasPassphrase, &k.PassphraseSaved, &created); err != nil {
+		return k, err
+	}
+	k.CreatedAt = mustTS(created)
+	return k, nil
+}
+
+func (s *Store) ListKeys() ([]model.KeyPair, error) {
+	rows, err := s.db.Query(`SELECT ` + keyCols + ` FROM keys ORDER BY name, created_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.KeyPair
+	for rows.Next() {
+		k, err := scanKey(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, k)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetKey(id string) (model.KeyPair, error) {
+	k, err := scanKey(s.db.QueryRow(`SELECT `+keyCols+` FROM keys WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return k, ErrNotFound
+	}
+	return k, err
+}
+
+func (s *Store) CreateKey(k model.KeyPair, sealed []byte) error {
+	_, err := s.db.Exec(`INSERT INTO keys(`+keyCols+`,private_enc) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+		k.ID, k.Name, k.Type, k.PublicKey, k.Fingerprint, k.Source, k.Path, k.HasPassphrase, k.PassphraseSaved, ts(k.CreatedAt), sealed)
+	return err
+}
+
+func (s *Store) RenameKey(id, name string) error {
+	_, err := s.db.Exec(`UPDATE keys SET name=? WHERE id=?`, name, id)
+	return err
+}
+
+func (s *Store) GetKeyMaterial(id string) ([]byte, error) {
+	var b []byte
+	err := s.db.QueryRow(`SELECT private_enc FROM keys WHERE id=?`, id).Scan(&b)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return b, err
+}
+
+func (s *Store) DeleteKey(id string) error {
+	_, err := s.db.Exec(`DELETE FROM keys WHERE id=?`, id)
+	return err
 }
 
 // ---- connections ----

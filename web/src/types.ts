@@ -23,9 +23,37 @@ export interface SSHConfig {
   auth_method: string;
   host_key?: string;
   identity_file?: string; // private-key path on the ShellGate host, read at connect time
+  key_id?: string;        // a key pair managed by ShellGate (GET /api/keys)
   proxy_jump?: string;    // ssh_config ProxyJump spec, resolved through ssh_config at connect time
   alias?: string;         // set when imported from ssh_config
 }
+
+// Key pairs managed by ShellGate (GET /api/keys). Private keys never leave the server.
+export interface KeyPair {
+  id: string;
+  name: string;
+  type: string;            // ssh-ed25519, ssh-rsa, ...
+  public_key: string;      // authorized_keys line
+  fingerprint: string;     // SHA256:...
+  source: "generated" | "file" | "pasted";
+  path?: string;           // file it was imported from (source "file")
+  has_passphrase: boolean;
+  passphrase_saved: boolean;
+  used_by: number;         // connections referencing it
+  created_at: string;
+}
+// One entry of GET /api/keys/browse.
+export interface KeyBrowseEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size: number;
+  modified: string;
+  is_key: boolean;         // PEM private key header
+  encrypted: boolean;
+  public_key?: string;     // known when the key is unencrypted or <name>.pub exists
+}
+export interface KeyBrowseResult { dir: string; parent: string; entries: KeyBrowseEntry[] }
 
 // One host resolved from the service user's ssh_config (GET /api/ssh-config/hosts).
 export interface SSHConfigHost {

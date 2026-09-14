@@ -308,3 +308,13 @@ td.pattern { max-width: 280px; overflow-wrap: anywhere; }
 .ticket-extra .row.top { align-items: flex-start; }
 .ticket-extra .lbl { color: #aeb9d3; width: 36px; flex: none; }
 .ticket-extra code, .ticket-extra pre { flex: 1; min-width: 0; font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; white-space: pre-wrap; margin: 0; color: #fff; }
+
+/* ---- key pairs: file browser and public key panel ---- */
+.browser { border: 1px solid var(--line); border-radius: var(--radius); max-height: 320px; overflow-y: auto; background: #fff; }
+.browser .row { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--line-2); cursor: pointer; font-size: 13px; }
+.browser .row:last-child { border-bottom: 0; }
+.browser .row:hover { background: #f2f5f9; }
+.browser .row.dim { color: var(--muted); }
+.browser .row .n { flex: 1; min-width: 0; overflow-wrap: anywhere; font-family: var(--mono); font-size: 12.5px; }
+.browser .row .meta { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.pubkey { background: #f6f8fb; border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; max-height: 140px; overflow-y: auto; }

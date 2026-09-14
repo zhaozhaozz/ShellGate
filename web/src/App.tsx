@@ -7,6 +7,7 @@ import { Approvals } from "./pages/Approvals";
 import { Audit } from "./pages/Audit";
 import { Connections } from "./pages/Connections";
 import { Grants } from "./pages/Grants";
+import { Keys } from "./pages/Keys";
 import { Login } from "./pages/Login";
 import { Policy } from "./pages/Policy";
 import { SessionView } from "./pages/SessionView";
@@ -44,6 +45,7 @@ export function App() {
         <Route path="sessions" element={<Sessions />} />
         <Route path="sessions/:id" element={<SessionView />} />
         <Route path="connections" element={<Connections />} />
+        <Route path="keys" element={<Keys />} />
         <Route path="approvals" element={<Approvals />} />
         <Route path="grants" element={<Grants />} />
         <Route path="policy" element={<Policy />} />

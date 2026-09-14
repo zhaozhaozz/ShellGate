@@ -197,7 +197,7 @@ func (s *Service) watchSSHConfig(interval time.Duration) {
 
 // resolveJumps turns a ProxyJump spec ("[user@]host[:port],...") into hops,
 // looking each host up in ssh_config for its real address, user and key.
-func (s *Service) resolveJumps(spec string, fallback model.SSHConfig) ([]term.JumpHost, error) {
+func (s *Service) resolveJumps(spec string, fallback model.SSHConfig, fallbackKey model.KeyMaterial) ([]term.JumpHost, error) {
 	spec = strings.TrimSpace(spec)
 	if spec == "" || strings.EqualFold(spec, "none") {
 		return nil, nil
@@ -229,7 +229,12 @@ func (s *Service) resolveJumps(spec string, fallback model.SSHConfig) ([]term.Ju
 			hop.Port = port
 		}
 		if hop.IdentityFile == "" {
-			hop.IdentityFile = fallback.IdentityFile
+			// No key in ssh_config for the hop: reuse the target's managed key, then its identity file.
+			if fallbackKey.PrivateKey != "" {
+				hop.PrivateKey, hop.Passphrase = fallbackKey.PrivateKey, fallbackKey.Passphrase
+			} else {
+				hop.IdentityFile = fallback.IdentityFile
+			}
 		}
 		if hop.Host == "" {
 			return nil, fmt.Errorf("proxy jump %q: cannot resolve host", part)

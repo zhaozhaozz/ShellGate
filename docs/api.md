@@ -26,10 +26,34 @@ Types are defined in `internal/model/model.go`; the JSON tags there are the wire
 - `DELETE /api/connections/{id}`
 - `POST /api/connections/{id}/duplicate` body: the create body plus `copy_credential: bool` → `Connection` (201). Creates a new connection from the edited copy; with `copy_credential` and no new credential in the body, the source's saved credential is copied server-side. `ssh.alias` and `ssh.host_key` are never carried over, so a copy of a synced host is an ordinary editable connection.
 
-`SSHConfig` fields: `host, port, user, auth_method ("password"|"key"), host_key, identity_file, proxy_jump, alias`.
+`SSHConfig` fields: `host, port, user, auth_method ("password"|"key"), host_key, identity_file, key_id, proxy_jump, alias`.
 `identity_file` is a private-key path on the ShellGate host, read at connect time (never returned); when set, no credential
 prompt is needed to open a session. `proxy_jump` is an ssh_config ProxyJump spec (`[user@]host[:port][,...]`) whose hosts are
 resolved through ssh_config at connect time. `alias` marks connections imported from ssh_config.
+
+### Key pairs (managed by ShellGate)
+
+`KeyPair`: `{id, name, type, public_key, fingerprint, source, path, has_passphrase, passphrase_saved, used_by, created_at}` —
+`type` is the SSH key type (`ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256`, ...), `public_key` the authorized_keys line
+(with comment), `fingerprint` `SHA256:...`, `source` one of `generated` | `file` | `pasted`, `path` the file it was imported
+from (source `file`), `has_passphrase` whether the stored PEM is encrypted, `passphrase_saved` whether the passphrase is
+stored alongside (otherwise it is asked for in the browser at connect time), `used_by` the number of connections referencing
+it. Private keys are stored AES-GCM sealed and are never returned by any endpoint.
+
+- `GET /api/keys` → `KeyPair[]`
+- `POST /api/keys/generate` `{name, type: "ed25519" | "rsa"}` → `KeyPair` (201). rsa is 4096 bits.
+- `POST /api/keys/import` `{name, path?, private_key?, passphrase?, save_passphrase?: bool}` → `KeyPair` (201). Exactly one of
+  `path` (a private key file on the ShellGate host) or `private_key` (PEM text). An encrypted key needs `passphrase`
+  (otherwise 400 with code `passphrase_required`); with `save_passphrase` (default true) it is stored sealed with the key.
+- `PATCH /api/keys/{id}` `{name}` → `KeyPair`
+- `DELETE /api/keys/{id}` → 204, or 409 `in_use` when `used_by > 0`.
+- `GET /api/keys/browse?dir=<absolute path>` → `{dir, parent, entries: [{name, path, is_dir, size, modified, is_key, encrypted, public_key}]}`.
+  `dir` defaults to `~/.ssh` of the service user; `parent` is empty at `/`. `is_key` = the file starts with a PEM
+  `-----BEGIN ... PRIVATE KEY-----` header; `public_key` is filled when the key is unencrypted or a sibling `<name>.pub` exists.
+  Directories come first, then files, both sorted by name; hidden entries are included.
+
+Connections: `ssh.key_id` references a key pair. When set, no credential prompt is needed to open a session. Precedence at
+connect time: a credential passed in the request > the connection's saved credential > `key_id` > `identity_file`.
 
 ### ssh_config hosts (synced automatically)
 
@@ -121,7 +145,7 @@ Client → server:
 
 ### Events `GET /api/events` (SSE, cookie auth)
 
-`event: change` / `data: {"kind":"session|op|grant|rule|connection","id":"...","session_id":"..."}`.
+`event: change` / `data: {"kind":"session|op|grant|rule|connection|key","id":"...","session_id":"..."}`.
 Clients refetch the affected list. A `ping` comment is sent every 20s.
 
 ## Agent API (`Authorization: Bearer sg_...`)

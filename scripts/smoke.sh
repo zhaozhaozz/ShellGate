@@ -148,6 +148,24 @@ if command -v sshd >/dev/null || [ -x /usr/sbin/sshd ]; then
   check "copy opens with the copied key" "$(human -d '{"name":"up-copy"}' "$B/api/connections/$DUPID/sessions" | jq "(d.get('session') or {}).get('state')")" running
   check "copy without credential flag has none" "$(human -d "{\"name\":\"bare-copy\",\"kind\":\"ssh\",\"ssh\":{\"host\":\"127.0.0.1\",\"port\":$UPPORT,\"user\":\"x\"},\"copy_credential\":false}" "$B/api/connections/$CID/duplicate" | jq "d['has_credential']")" False
 
+  # managed key pairs: generate, authorize on the throwaway sshd, connect with key_id; import from file; browse; delete rules
+  K=$(human -d '{"name":"smoke-gen","type":"ed25519"}' "$B/api/keys/generate")
+  check "generate key returns public key" "$(echo "$K" | jq "(d['type'], d['public_key'].startswith('ssh-ed25519 '), d['fingerprint'].startswith('SHA256:'), d['source'])")" "('ssh-ed25519', True, True, 'generated')"
+  KID=$(echo "$K" | jq "d['id']")
+  echo "$K" | jq "d['public_key']" >> "$SD/authorized_keys"
+  KC=$(human -d "{\"name\":\"key-conn\",\"kind\":\"ssh\",\"ssh\":{\"host\":\"127.0.0.1\",\"port\":$UPPORT,\"user\":\"${USER:-test}\",\"auth_method\":\"key\",\"key_id\":\"$KID\"}}" "$B/api/connections")
+  check "connection with generated key opens" "$(human -d '{"name":"up-key"}' "$B/api/connections/$(echo "$KC" | jq "d['id']")/sessions" | jq "(d.get('session') or {}).get('state')")" running
+  check "key reports usage" "$(human "$B/api/keys" | jq "[k['used_by'] for k in d if k['id']=='$KID'][0]")" 1
+  check "used key cannot be deleted" "$(curl -s -b "$CJ" -X DELETE -o /dev/null -w '%{http_code}' "$B/api/keys/$KID")" 409
+  check "unknown key_id rejected" "$(human -d '{"name":"bad","kind":"ssh","ssh":{"host":"h","user":"u","key_id":"key_nope"}}' -o /dev/null -w '%{http_code}' "$B/api/connections")" 400
+  IMP=$(human -d "{\"name\":\"smoke-file\",\"path\":\"$PWD/$DIR/key\"}" "$B/api/keys/import")
+  check "import key from file derives public key" "$(echo "$IMP" | jq "(d['fingerprint'], d['source'], d['has_passphrase'])")" "('$(ssh-keygen -lf "$DIR/key.pub" | awk '{print $2}')', 'file', False)"
+  ssh-keygen -q -t ed25519 -N 'pp' -f "$DIR/enckey" -C enc
+  check "encrypted key needs passphrase" "$(human -d "{\"name\":\"enc\",\"path\":\"$PWD/$DIR/enckey\"}" "$B/api/keys/import" | jq "d.get('code')")" passphrase_required
+  check "encrypted key imports with passphrase" "$(human -d "{\"name\":\"enc\",\"path\":\"$PWD/$DIR/enckey\",\"passphrase\":\"pp\"}" "$B/api/keys/import" | jq "(d['has_passphrase'], d['passphrase_saved'], d['type'])")" "(True, True, 'ssh-ed25519')"
+  check "browse marks key files" "$(human "$B/api/keys/browse?dir=$PWD/$DIR" | jq "sorted((e['name'], e['is_key'], e['encrypted'], bool(e.get('public_key'))) for e in d['entries'] if e['name'] in ('key','enckey','key.pub'))")" "[('enckey', True, True, True), ('key', True, False, True), ('key.pub', False, False, False)]"
+  check "unused key can be deleted" "$(curl -s -b "$CJ" -X DELETE -o /dev/null -w '%{http_code}' "$B/api/keys/$(echo "$IMP" | jq "d['id']")")" 204
+
   # ssh_config auto-sync: Include + Host * defaults + identity file + ProxyJump + unsupported ProxyCommand
   L=$(human "$B/api/ssh-config/hosts")
   check "ssh_config hosts listed" "$(echo "$L" | jq "[h['alias'] for h in d['hosts']]")" "['smoke-up', 'smoke-jump', 'smoke-cmd']"

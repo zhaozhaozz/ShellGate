@@ -126,6 +126,7 @@ func (in *ConnectionInput) validate() error {
 				in.SSH.IdentityFile = filepath.Join(home, f[2:])
 			}
 		}
+		in.SSH.KeyID = strings.TrimSpace(in.SSH.KeyID)
 	default:
 		return errf(400, "invalid", "kind must be local or ssh")
 	}
@@ -142,8 +143,22 @@ func (s *Service) GetConnection(id string) (model.Connection, error) {
 	return c, err
 }
 
+// checkKeyRef verifies that a referenced managed key exists.
+func (s *Service) checkKeyRef(in ConnectionInput) error {
+	if in.SSH == nil || in.SSH.KeyID == "" {
+		return nil
+	}
+	if _, err := s.store.GetKey(in.SSH.KeyID); err != nil {
+		return errf(400, "invalid", "密钥 %s 不存在", in.SSH.KeyID)
+	}
+	return nil
+}
+
 func (s *Service) CreateConnection(in ConnectionInput) (model.Connection, error) {
 	if err := in.validate(); err != nil {
+		return model.Connection{}, err
+	}
+	if err := s.checkKeyRef(in); err != nil {
 		return model.Connection{}, err
 	}
 	now := time.Now()
@@ -172,11 +187,17 @@ func (s *Service) UpdateConnection(id string, in ConnectionInput) (model.Connect
 	if err := in.validate(); err != nil {
 		return c, err
 	}
+	if err := s.checkKeyRef(in); err != nil {
+		return c, err
+	}
 	if c.SSH != nil && c.SSH.Alias != "" {
 		// Synced from ssh_config: the target is owned by the config file;
-		// only the saved credential can change here.
+		// only the saved credential and the managed key choice can change.
 		if in.Kind != model.KindSSH {
 			return c, errf(409, "invalid", "该连接由 ssh_config 自动同步，只能修改凭据")
+		}
+		if in.SSH != nil {
+			c.SSH.KeyID = in.SSH.KeyID
 		}
 	} else {
 		c.Name, c.Kind, c.Local, c.SSH = in.Name, in.Kind, in.Local, in.SSH
@@ -210,6 +231,9 @@ func (s *Service) DuplicateConnection(srcID string, in ConnectionInput, copyCred
 		return src, err
 	}
 	if err := in.validate(); err != nil {
+		return model.Connection{}, err
+	}
+	if err := s.checkKeyRef(in); err != nil {
 		return model.Connection{}, err
 	}
 	if in.SSH != nil {
@@ -413,12 +437,23 @@ func (s *Service) startSSHAttempt(sess *session.Session, c model.Connection, pro
 			Password: cred.Password, PrivateKey: cred.PrivateKey, Passphrase: cred.Passphrase,
 			Cols: v.Cols, Rows: v.Rows, KnownHosts: filepath.Join(s.cfg.DataDir, "known_hosts"), Interactor: a,
 		}
-		// A key file on the ShellGate host (ssh_config IdentityFile) is used
-		// when no inline key was saved or provided.
+		// Key precedence: provided/saved credential > managed key pair > a
+		// key file on the ShellGate host (ssh_config IdentityFile).
+		var fallbackKey model.KeyMaterial
+		if opts.PrivateKey == "" && c.SSH.KeyID != "" {
+			if km, kerr := s.keyMaterial(c.SSH.KeyID); kerr == nil {
+				opts.PrivateKey, fallbackKey = km.PrivateKey, km
+				if opts.Passphrase == "" {
+					opts.Passphrase = km.Passphrase
+				}
+			} else {
+				s.logger.Warn("managed key unavailable", "key", c.SSH.KeyID, "err", kerr)
+			}
+		}
 		if opts.PrivateKey == "" && c.SSH.IdentityFile != "" {
 			opts.IdentityFile = c.SSH.IdentityFile
 		}
-		jumps, err := s.resolveJumps(c.SSH.ProxyJump, *c.SSH)
+		jumps, err := s.resolveJumps(c.SSH.ProxyJump, *c.SSH, fallbackKey)
 		if err == nil {
 			opts.Jumps = jumps
 		}

@@ -136,7 +136,7 @@ export function SessionView() {
       {reconnecting && session && (
         <ConnectFlow
           title={`重新连接：${session.name}`}
-          askCredential={credentialNeeded(session.kind, conn?.ssh?.auth_method, conn?.has_credential ?? session.kind !== "ssh", conn?.ssh?.identity_file)}
+          askCredential={credentialNeeded(session.kind, conn?.ssh?.auth_method, conn?.has_credential ?? session.kind !== "ssh", conn?.ssh?.identity_file, conn?.ssh?.key_id)}
           begin={(cred?: Credential) => post<ConnectResult>(`/api/sessions/${encodeURIComponent(id)}/reconnect`, cred ? { credential: cred } : {})}
           onDone={(s) => { setReconnecting(false); setSession(s); toast("已重新连接；这是一个新的 Shell 进程，远端原有进程状态不会恢复", "warn"); }}
           onCancel={() => setReconnecting(false)}

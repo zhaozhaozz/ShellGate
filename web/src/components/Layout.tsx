@@ -7,6 +7,7 @@ import type { Op } from "../types";
 const NAV = [
   ["/sessions", "Sessions", "会话"],
   ["/connections", "Connections", "连接"],
+  ["/keys", "Keys", "密钥"],
   ["/approvals", "Approvals", "待审批"],
   ["/grants", "Grants", "授权"],
   ["/policy", "Policy", "策略"],

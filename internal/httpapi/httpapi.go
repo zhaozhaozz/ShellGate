@@ -60,6 +60,13 @@ func New(svc *service.Service, mcpHandler http.Handler, static fs.FS, logger *sl
 	human.HandleFunc("DELETE /connections/{id}", a.deleteConnection)
 	human.HandleFunc("POST /connections/{id}/duplicate", a.duplicateConnection)
 	human.HandleFunc("POST /connections/{id}/sessions", a.openFromConnection)
+	human.HandleFunc("GET /keys", a.listKeys)
+	human.HandleFunc("POST /keys/generate", a.generateKey)
+	human.HandleFunc("POST /keys/import", a.importKey)
+	human.HandleFunc("GET /keys/browse", a.browseKeys)
+	human.HandleFunc("GET /keys/{id}", a.getKey)
+	human.HandleFunc("PATCH /keys/{id}", a.renameKey)
+	human.HandleFunc("DELETE /keys/{id}", a.deleteKey)
 	human.HandleFunc("GET /ssh-config/hosts", a.sshConfigHosts)
 	human.HandleFunc("POST /ssh-config/sync", a.sshConfigSync)
 	human.HandleFunc("POST /connect-attempts/{id}", a.answerAttempt)
@@ -313,6 +320,90 @@ func (a *API) duplicateConnection(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) deleteConnection(w http.ResponseWriter, r *http.Request) {
 	if err := a.svc.DeleteConnection(r.PathValue("id")); err != nil {
+		writeErr(w, err)
+		return
+	}
+	w.WriteHeader(204)
+}
+
+// ---- key pairs ----
+
+func (a *API) listKeys(w http.ResponseWriter, r *http.Request) {
+	list, err := a.svc.ListKeys()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, list)
+}
+
+func (a *API) generateKey(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Name string `json:"name"`
+		Type string `json:"type"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	k, err := a.svc.GenerateKey(in.Name, in.Type)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 201, k)
+}
+
+func (a *API) importKey(w http.ResponseWriter, r *http.Request) {
+	var in service.ImportKeyInput
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	k, err := a.svc.ImportKey(in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 201, k)
+}
+
+func (a *API) browseKeys(w http.ResponseWriter, r *http.Request) {
+	res, err := a.svc.BrowseKeys(r.URL.Query().Get("dir"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, res)
+}
+
+func (a *API) getKey(w http.ResponseWriter, r *http.Request) {
+	k, err := a.svc.GetKey(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, k)
+}
+
+func (a *API) renameKey(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Name string `json:"name"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	k, err := a.svc.RenameKey(r.PathValue("id"), in.Name)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, k)
+}
+
+func (a *API) deleteKey(w http.ResponseWriter, r *http.Request) {
+	if err := a.svc.DeleteKey(r.PathValue("id")); err != nil {
 		writeErr(w, err)
 		return
 	}
