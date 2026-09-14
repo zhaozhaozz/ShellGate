@@ -125,7 +125,7 @@ export function Sessions() {
               <tbody key={g.id} className="grp" data-item={g.id} data-expanded={open ? "1" : "0"}>
                 <tr className="grp-row" onClick={onRowClick(g)}>
                   <td>
-                    <span className="chev" aria-hidden="true">{open ? "▾" : "▸"}</span>
+                    <span className="chev" aria-hidden="true">{open ? "▼" : "▶"}</span>
                     {c ? (
                       <><b>{c.name}</b><div className="note mono">{c.id}</div>{synced && <div><Badge tone="grey">ssh_config: {c.ssh!.alias}</Badge></div>}</>
                     ) : g.id === LOCAL_ID ? (
