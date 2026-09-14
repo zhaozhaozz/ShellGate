@@ -1,132 +1,15 @@
-import { useCallback, useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { ApiError, del, get, post, put } from "../api";
-import { Badge, Empty } from "../components/Bits";
-import { ConnectFlow, credentialNeeded } from "../components/ConnectFlow";
-import { KeyBrowserDialog, PublicKeyPanel, basename } from "../components/KeyDialogs";
-import { Modal } from "../components/Modal";
-import { useToast } from "../components/Toast";
-import { useEvents } from "../events";
-import type { Connection, ConnectResult, Credential, KeyBrowseEntry, KeyPair, SSHConfigListing, SSHConfigSyncResult } from "../types";
-import { envToLines, errMsg, fmtTime, parseEnvLines } from "../util";
-
-export function Connections() {
-  const nav = useNavigate();
-  const toast = useToast();
-  const [items, setItems] = useState<Connection[]>([]);
-  const [keys, setKeys] = useState<KeyPair[]>([]);
-  const [err, setErr] = useState("");
-  const [editing, setEditing] = useState<Connection | null | "new">(null);
-  const [copying, setCopying] = useState<Connection | null>(null);
-  const [opening, setOpening] = useState<Connection | null>(null);
-  const [listing, setListing] = useState<SSHConfigListing | null>(null);
-  const [syncing, setSyncing] = useState(false);
-  const [syncErrors, setSyncErrors] = useState<Record<string, string>>({});
-
-  const load = useCallback(() => {
-    get<Connection[]>("/api/connections").then(setItems).catch((e) => setErr(errMsg(e)));
-    get<KeyPair[]>("/api/keys").then(setKeys).catch(() => {});
-  }, []);
-  // The server syncs ssh_config on its own; the listing is only shown so the
-  // user can see the path and why a host was skipped.
-  const loadListing = useCallback(() => get<SSHConfigListing>("/api/ssh-config/hosts").then(setListing).catch(() => setListing(null)), []);
-  useEffect(() => { load(); loadListing(); }, [load, loadListing]);
-  useEvents(["connection"], load);
-
-  const sync = async () => {
-    setSyncing(true);
-    try {
-      const r = await post<SSHConfigSyncResult>("/api/ssh-config/sync");
-      toast(`已同步：新增 ${r.added.length}，更新 ${r.updated.length}，移除 ${r.removed.length}`);
-      setSyncErrors(r.errors ?? {});
-      load(); loadListing();
-    } catch (e) { toast(errMsg(e), "err"); } finally { setSyncing(false); }
-  };
-
-  const remove = async (c: Connection) => {
-    if (!confirm(`删除连接「${c.name}」？已保存的凭据会一起删除。`)) return;
-    try { await del(`/api/connections/${encodeURIComponent(c.id)}`); toast("已删除"); load(); } catch (e) { toast(errMsg(e), "err"); }
-  };
-
-  const keyName = (id: string) => keys.find((k) => k.id === id)?.name ?? id.slice(0, 12);
-  const skipped = (listing?.hosts ?? []).filter((h) => !h.importable);
-  const errorAliases = Object.keys(syncErrors);
-
-  return (
-    <>
-      <div className="page-head">
-        <div><h1>连接配置</h1><div className="sub">保存本地 Shell 或 SSH 目标。凭据可以不保存，或加密保存在本服务内；共享给 Agent 的只是连接完成后的会话。<code>~/.ssh/config</code> 中的主机会自动同步为连接（服务端路径显示在下方）。</div></div>
-        <div className="actions"><button className="btn primary" onClick={() => setEditing("new")}>新建连接</button></div>
-      </div>
-      {listing && (
-        <div className="note" style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", margin: "0 0 12px" }}>
-          <span>ssh_config：<span className="mono">{listing.path}</span>{!listing.exists && <span style={{ color: "var(--grey)" }}>（文件不存在）</span>}</span>
-          <button className="btn sm" onClick={sync} disabled={syncing}>{syncing ? "同步中…" : "立即同步"}</button>
-          {skipped.length > 0 && (
-            <details>
-              <summary style={{ cursor: "pointer" }}>{skipped.length} 个主机未同步</summary>
-              <ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>
-                {skipped.map((h) => <li key={h.alias}><span className="mono">{h.alias}</span> — {h.reason || "不可导入"}</li>)}
-              </ul>
-            </details>
-          )}
-        </div>
-      )}
-      {errorAliases.length > 0 && (
-        <div className="err">同步时跳过：{errorAliases.map((a) => `${a}（${syncErrors[a]}）`).join("；")}</div>
-      )}
-      {err && <div className="err">{err}</div>}
-      {items.length === 0 ? <Empty title="还没有连接配置">新建一个 SSH 或本地 Shell 连接，或在 ssh_config 中添加主机后点击「立即同步」。</Empty> : (
-        <div className="tbl-wrap">
-          <table>
-            <thead><tr><th>名称</th><th>类型</th><th>目标</th><th>认证</th><th>主机密钥</th><th>更新时间</th><th></th></tr></thead>
-            <tbody>
-              {items.map((c) => {
-                const synced = !!c.ssh?.alias;
-                return (
-                  <tr key={c.id}>
-                    <td><b>{c.name}</b><div className="note mono">{c.id}</div>{synced && <div><Badge tone="grey">ssh_config: {c.ssh!.alias}</Badge></div>}</td>
-                    <td>{c.kind === "ssh" ? <Badge tone="teal">SSH</Badge> : <Badge>本地</Badge>}</td>
-                    <td className="mono">{c.kind === "ssh" && c.ssh ? <>{`${c.ssh.user}@${c.ssh.host}:${c.ssh.port}`}{c.ssh.proxy_jump && <> <Badge tone="grey">跳板 {c.ssh.proxy_jump}</Badge></>}</> : `${c.local?.shell || "$SHELL"}${c.local?.dir ? `  (${c.local.dir})` : ""}`}</td>
-                    <td>{c.kind !== "ssh" ? "-" : c.ssh?.key_id
-                      ? <span title={c.ssh.key_id}>密钥对 · <span className="mono">{keyName(c.ssh.key_id)}</span></span>
-                      : c.ssh?.identity_file
-                        ? <span title={c.ssh.identity_file}>私钥文件 · <span className="mono">{basename(c.ssh.identity_file)}</span></span>
-                        : <>{c.ssh?.auth_method === "key" ? "私钥" : "密码"} · {c.has_credential ? <Badge tone="green">已保存</Badge> : <Badge tone="grey">每次输入</Badge>}</>}</td>
-                    <td className="mono note">{c.kind === "ssh" ? (c.ssh?.host_key ? c.ssh.host_key.slice(0, 24) + "…" : "首次连接时确认") : "-"}</td>
-                    <td>{fmtTime(c.updated_at)}</td>
-                    <td className="actions">
-                      <button className="btn sm primary" onClick={() => setOpening(c)}>打开会话</button>
-                      <button className="btn sm" onClick={() => setEditing(c)}>{synced ? "凭据" : "编辑"}</button>
-                      <button className="btn sm" onClick={() => setCopying(c)} title="以此连接为模板新建一个可修改的连接">复制</button>
-                      <button className="btn sm danger" onClick={() => remove(c)} disabled={synced} title={synced ? "由 ssh_config 自动同步，请在配置文件中删除" : undefined}>删除</button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
-      {editing && <ConnectionDialog conn={editing === "new" ? null : editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
-      {copying && <ConnectionDialog conn={null} copyFrom={copying} onClose={() => setCopying(null)} onSaved={() => { setCopying(null); toast("已复制"); load(); }} />}
-      {opening && (
-        <ConnectFlow
-          title={`打开会话：${opening.name}`}
-          askCredential={credentialNeeded(opening.kind, opening.ssh?.auth_method, opening.has_credential, opening.ssh?.identity_file, opening.ssh?.key_id)}
-          begin={(cred?: Credential) => post<ConnectResult>(`/api/connections/${encodeURIComponent(opening.id)}/sessions`, cred ? { credential: cred } : {})}
-          onDone={(s) => { setOpening(null); toast("会话已建立"); nav(`/sessions/${s.id}`); }}
-          onCancel={() => setOpening(null)}
-        />
-      )}
-    </>
-  );
-}
+import { useEffect, useState } from "react";
+import { ApiError, get, post, put } from "../api";
+import { KeyBrowserDialog, PublicKeyPanel, basename } from "./KeyDialogs";
+import { Modal } from "./Modal";
+import { useToast } from "./Toast";
+import type { Connection, Credential, KeyBrowseEntry, KeyPair } from "../types";
+import { envToLines, errMsg, parseEnvLines } from "../util";
 
 // Where the private key for a connection comes from (SSH + key auth).
 type KeySource = "saved" | "file" | "paste";
 
-function ConnectionDialog({ conn, copyFrom, onClose, onSaved }: { conn: Connection | null; copyFrom?: Connection; onClose: () => void; onSaved: () => void }) {
+export function ConnectionDialog({ conn, copyFrom, onClose, onSaved }: { conn: Connection | null; copyFrom?: Connection; onClose: () => void; onSaved: () => void }) {
   const toast = useToast();
   // Connections synced from ssh_config keep their target read-only here; the
   // dialog only manages the saved credential for them. A copy (copyFrom) is

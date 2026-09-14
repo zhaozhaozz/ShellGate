@@ -325,3 +325,14 @@ td.pattern { max-width: 280px; overflow-wrap: anywhere; }
 .browser .row .n { flex: 1; min-width: 0; overflow-wrap: anywhere; font-family: var(--mono); font-size: 12.5px; }
 .browser .row .meta { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .pubkey { background: #f6f8fb; border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; max-height: 140px; overflow-y: auto; }
+
+/* ---- sessions grouped under connections ---- */
+tbody.grp tr.grp-row { cursor: pointer; }
+tbody.grp tr.grp-row:hover td { background: #f2f5f9; }
+tbody.grp + tbody.grp tr.grp-row td { border-top: 1px solid var(--line); }
+.chev { display: inline-block; width: 14px; color: var(--muted); font-size: 11px; margin-right: 4px; user-select: none; }
+tr.grp-sub > td { padding: 0 12px 12px 34px; background: #fafbfd; }
+table.subtbl { width: 100%; font-size: 13px; }
+table.subtbl th { font-size: 11px; padding: 6px 10px; }
+table.subtbl td { padding: 6px 10px; }
+.chips { display: inline-flex; gap: 6px; flex-wrap: wrap; }

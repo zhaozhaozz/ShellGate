@@ -5,7 +5,6 @@ import { Layout } from "./components/Layout";
 import { stopEvents } from "./events";
 import { Approvals } from "./pages/Approvals";
 import { Audit } from "./pages/Audit";
-import { Connections } from "./pages/Connections";
 import { Grants } from "./pages/Grants";
 import { Keys } from "./pages/Keys";
 import { Login } from "./pages/Login";
@@ -44,7 +43,7 @@ export function App() {
         <Route index element={<Navigate to="/sessions" replace />} />
         <Route path="sessions" element={<Sessions />} />
         <Route path="sessions/:id" element={<SessionView />} />
-        <Route path="connections" element={<Connections />} />
+        <Route path="connections" element={<Navigate to="/sessions" replace />} />
         <Route path="keys" element={<Keys />} />
         <Route path="approvals" element={<Approvals />} />
         <Route path="grants" element={<Grants />} />

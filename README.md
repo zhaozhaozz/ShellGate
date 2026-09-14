@@ -48,7 +48,7 @@ The web password is printed once on first start (or set `SHELLGATE_PASSWORD`; `s
 
 ## Workflow
 
-1. **Sessions → 新建本地会话** or **连接配置 → 打开会话** for SSH. Host keys are confirmed on first contact and refused when they change; passwords, key passphrases and MFA codes are asked for in the browser.
+1. The **会话与连接** page lists every connection as an expandable item with its sessions underneath, plus a "本地 Shell" item for ad-hoc local shells. **打开会话** on a connection (or **新建本地会话**) starts a session. Host keys are confirmed on first contact and refused when they change; passwords, key passphrases and MFA codes are asked for in the browser.
    Hosts defined in the service user's `~/.ssh/config` (or `SHELLGATE_SSH_CONFIG`) appear as connections automatically: the server syncs the file at startup and within seconds of any edit (`Include`, `Host` patterns with `Host *` defaults, `HostName`/`User`/`Port`/`IdentityFile`/`ProxyJump` and `%h` tokens are honoured; hosts removed from the file disappear again). Synced connections reference the key file by path (read at connect time; encrypted keys ask for the passphrase in the browser) and can only have a credential attached in the UI, not be edited or deleted. `ProxyJump` hops are resolved through the same config; `ProxyCommand` hosts are skipped and listed under "未同步".
    **密钥 (Keys)** manages SSH key pairs: generate a new ed25519/RSA pair (the public key is shown for `authorized_keys`), pick an existing private key from the ShellGate host through a file browser, or paste one. Private keys are stored encrypted and never returned; connections simply reference a key pair, and the connection dialog can generate or pick a key inline.
 2. Open the session. The terminal is yours until you press **交还给 Agent**.

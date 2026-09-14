@@ -1,80 +1,206 @@
-import { useCallback, useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { get, post } from "../api";
-import { Badge, ControllerBadge, Empty, ModeBadge, SessionStateBadge } from "../components/Bits";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { del, get, post } from "../api";
+import { Badge, ControllerBadge, ModeBadge, SessionStateBadge } from "../components/Bits";
 import { ConnectFlow, credentialNeeded } from "../components/ConnectFlow";
+import { ConnectionDialog } from "../components/ConnectionDialog";
+import { basename } from "../components/KeyDialogs";
 import { Modal } from "../components/Modal";
+import { SSHConfigStrip } from "../components/SSHConfigStrip";
 import { useToast } from "../components/Toast";
 import { useEvents } from "../events";
-import type { Connection, ConnectResult, Credential, Session } from "../types";
+import type { Connection, ConnectResult, Credential, KeyPair, Session } from "../types";
 import { errMsg, fmtTime, parseEnvLines } from "../util";
+
+// Ids of the two synthetic groups: ad-hoc local shells and sessions whose
+// connection no longer exists.
+const LOCAL_ID = "local";
+const OTHER_ID = "other";
+
+interface Group {
+  id: string;
+  conn: Connection | null; // null for the synthetic groups
+  sessions: Session[];
+}
+
+function readExpanded(id: string): boolean | null {
+  try {
+    const v = localStorage.getItem(`shellgate_expand_${id}`);
+    return v === null ? null : v === "1";
+  } catch { return null; }
+}
+function writeExpanded(id: string, on: boolean) {
+  try { localStorage.setItem(`shellgate_expand_${id}`, on ? "1" : "0"); } catch { /* private mode */ }
+}
 
 export function Sessions() {
   const nav = useNavigate();
   const toast = useToast();
-  const [items, setItems] = useState<Session[]>([]);
+  const [sessions, setSessions] = useState<Session[]>([]);
   const [conns, setConns] = useState<Connection[]>([]);
+  const [keys, setKeys] = useState<KeyPair[]>([]);
   const [showAll, setShowAll] = useState(false);
   const [err, setErr] = useState("");
-  const [creating, setCreating] = useState(false);
-  const [picking, setPicking] = useState(false);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [creatingLocal, setCreatingLocal] = useState(false);
+  const [editing, setEditing] = useState<Connection | null | "new">(null);
+  const [copying, setCopying] = useState<Connection | null>(null);
   const [opening, setOpening] = useState<Connection | null>(null);
+  const [reconnecting, setReconnecting] = useState<{ session: Session; conn: Connection | null } | null>(null);
 
   const load = useCallback(() => {
-    get<Session[]>(`/api/sessions${showAll ? "?all=1" : ""}`).then(setItems).catch((e) => setErr(errMsg(e)));
-    get<Connection[]>("/api/connections").then(setConns).catch(() => {});
+    get<Session[]>(`/api/sessions${showAll ? "?all=1" : ""}`).then(setSessions).catch((e) => setErr(errMsg(e)));
+    get<Connection[]>("/api/connections").then(setConns).catch((e) => setErr(errMsg(e)));
+    get<KeyPair[]>("/api/keys").then(setKeys).catch(() => {});
   }, [showAll]);
   useEffect(() => { load(); }, [load]);
-  useEvents(["session", "op", "grant", "connection"], load);
+  useEvents(["session", "connection", "grant", "op"], load);
+
+  // Group sessions under their connection; local shells without a saved
+  // connection form the first group, orphans (deleted connection) the last.
+  const groups = useMemo<Group[]>(() => {
+    const byConn = new Map<string, Session[]>();
+    const local: Session[] = [];
+    const other: Session[] = [];
+    const known = new Set(conns.map((c) => c.id));
+    for (const s of sessions) {
+      if (s.connection_id && known.has(s.connection_id)) {
+        byConn.set(s.connection_id, [...(byConn.get(s.connection_id) ?? []), s]);
+      } else if (!s.connection_id && s.kind === "local") local.push(s);
+      else other.push(s);
+    }
+    const out: Group[] = [{ id: LOCAL_ID, conn: null, sessions: local }];
+    for (const c of conns) out.push({ id: c.id, conn: c, sessions: byConn.get(c.id) ?? [] });
+    if (other.length > 0) out.push({ id: OTHER_ID, conn: null, sessions: other });
+    return out;
+  }, [sessions, conns]);
+
+  const isExpanded = (g: Group) => {
+    if (expanded[g.id] !== undefined) return expanded[g.id];
+    const stored = readExpanded(g.id);
+    if (stored !== null) return stored;
+    return g.sessions.some((s) => s.state !== "terminated");
+  };
+  const toggle = (g: Group) => {
+    const next = !isExpanded(g);
+    setExpanded((m) => ({ ...m, [g.id]: next }));
+    writeExpanded(g.id, next);
+  };
+  // Buttons and links inside the row must not toggle it.
+  const onRowClick = (g: Group) => (e: React.MouseEvent) => {
+    if ((e.target as HTMLElement).closest("button, a, input, select")) return;
+    toggle(g);
+  };
+
+  const removeConn = async (c: Connection) => {
+    if (!confirm(`删除连接「${c.name}」？已保存的凭据会一起删除。`)) return;
+    try { await del(`/api/connections/${encodeURIComponent(c.id)}`); toast("已删除"); load(); } catch (e) { toast(errMsg(e), "err"); }
+  };
+  const terminate = async (s: Session) => {
+    if (!confirm(`终止会话「${s.name}」？Shell 会被结束，授权随之失效。`)) return;
+    try { await post(`/api/sessions/${encodeURIComponent(s.id)}/terminate`); toast("会话已终止"); load(); } catch (e) { toast(errMsg(e), "err"); }
+  };
+  const keyName = (id: string) => keys.find((k) => k.id === id)?.name ?? id.slice(0, 12);
 
   return (
     <>
       <div className="page-head">
-        <div><h1>会话</h1><div className="sub">人类与 Agent 共享同一个持久 Shell；后台服务持有会话，关闭浏览器后仍然存在。</div></div>
+        <div><h1>会话与连接</h1><div className="sub">每个连接下列出它的会话；人类与 Agent 共享同一个持久 Shell，后台服务持有会话，关闭浏览器后仍然存在。</div></div>
         <div className="actions">
           <label className="inline note"><input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} /> 显示已结束</label>
-          <button className="btn" onClick={() => setPicking(true)} disabled={conns.length === 0} title={conns.length === 0 ? "还没有保存的连接" : ""}>从连接打开</button>
-          <button className="btn primary" onClick={() => setCreating(true)}>新建本地会话</button>
+          <button className="btn primary" onClick={() => setEditing("new")}>新建连接</button>
         </div>
       </div>
+      <SSHConfigStrip onSynced={load} />
       {err && <div className="err">{err}</div>}
-      {items.length === 0 ? <Empty title="没有会话">新建一个本地 Shell，或在「连接」页保存 SSH 目标后打开。</Empty> : (
-        <div className="tbl-wrap">
-          <table>
-            <thead><tr><th>名称</th><th>目标</th><th>状态</th><th>控制权</th><th>模式</th><th>执行</th><th className="num">待审批</th><th className="num">观察者</th><th className="num">授权</th><th>创建时间</th></tr></thead>
-            <tbody>
-              {items.map((s) => (
-                <tr key={s.id} className="row-link" onClick={() => nav(`/sessions/${s.id}`)}>
-                  <td><b>{s.name}</b><div className="note mono">{s.id}</div></td>
-                  <td className="mono">{s.target}<div className="note">{s.kind === "ssh" ? "SSH" : "本地"}</div></td>
-                  <td><SessionStateBadge state={s.state} /></td>
-                  <td><ControllerBadge controller={s.controller} /> {s.sensitive && <Badge tone="red">敏感</Badge>}</td>
-                  <td><ModeBadge mode={s.mode} /></td>
-                  <td>{s.busy ? <Badge tone="amber">执行中{s.running_op ? ` ${s.running_op}` : ""}</Badge> : <span className="note">空闲</span>}</td>
-                  <td className="num">{s.pending_approvals + s.waiting_human > 0 ? <Badge tone="amber">{s.pending_approvals + s.waiting_human}</Badge> : "0"}</td>
-                  <td className="num">{s.viewers}{s.agent_viewers > 0 ? ` + ${s.agent_viewers} agent` : ""}</td>
-                  <td className="num">{s.active_grants}</td>
-                  <td>{fmtTime(s.created_at)}</td>
+      <div className="tbl-wrap">
+        <table className="grp-table">
+          <thead><tr><th>名称</th><th>类型</th><th>目标</th><th>认证</th><th>会话</th><th className="num">待审批</th><th></th></tr></thead>
+          {groups.map((g) => {
+            const open = isExpanded(g);
+            const c = g.conn;
+            const synced = !!c?.ssh?.alias;
+            const pending = g.sessions.reduce((n, s) => n + s.pending_approvals + s.waiting_human, 0);
+            return (
+              <tbody key={g.id} className="grp" data-item={g.id} data-expanded={open ? "1" : "0"}>
+                <tr className="grp-row" onClick={onRowClick(g)}>
+                  <td>
+                    <span className="chev" aria-hidden="true">{open ? "▾" : "▸"}</span>
+                    {c ? (
+                      <><b>{c.name}</b><div className="note mono">{c.id}</div>{synced && <div><Badge tone="grey">ssh_config: {c.ssh!.alias}</Badge></div>}</>
+                    ) : g.id === LOCAL_ID ? (
+                      <><b>本地 Shell</b><div className="note">在 ShellGate 所在主机上直接启动的 Shell</div></>
+                    ) : (
+                      <><b>其他会话</b><div className="note">所属连接已删除</div></>
+                    )}
+                  </td>
+                  <td>{c ? (c.kind === "ssh" ? <Badge tone="teal">SSH</Badge> : <Badge>本地</Badge>) : g.id === LOCAL_ID ? <Badge>本地</Badge> : "-"}</td>
+                  <td className="mono">
+                    {c ? (c.kind === "ssh" && c.ssh
+                      ? <>{`${c.ssh.user}@${c.ssh.host}:${c.ssh.port}`}{c.ssh.proxy_jump && <> <Badge tone="grey">跳板 {c.ssh.proxy_jump}</Badge></>}</>
+                      : `${c.local?.shell || "$SHELL"}${c.local?.dir ? `  (${c.local.dir})` : ""}`)
+                      : g.id === LOCAL_ID ? "$SHELL @ localhost" : "-"}
+                  </td>
+                  <td>{!c || c.kind !== "ssh" ? "-" : c.ssh?.key_id
+                    ? <span title={c.ssh.key_id}>密钥对 · <span className="mono">{keyName(c.ssh.key_id)}</span></span>
+                    : c.ssh?.identity_file
+                      ? <span title={c.ssh.identity_file}>私钥文件 · <span className="mono">{basename(c.ssh.identity_file)}</span></span>
+                      : <>{c.ssh?.auth_method === "key" ? "私钥" : "密码"} · {c.has_credential ? <Badge tone="green">已保存</Badge> : <Badge tone="grey">每次输入</Badge>}</>}</td>
+                  <td><SessionSummary sessions={g.sessions} /></td>
+                  <td className="num">{pending > 0 ? <Badge tone="amber">{pending}</Badge> : <span className="note">0</span>}</td>
+                  <td className="actions">
+                    {c ? (
+                      <>
+                        <button className="btn sm primary" onClick={() => setOpening(c)}>打开会话</button>
+                        <button className="btn sm" onClick={() => setEditing(c)}>{synced ? "凭据" : "编辑"}</button>
+                        <button className="btn sm" onClick={() => setCopying(c)} title="以此连接为模板新建一个可修改的连接">复制</button>
+                        <button className="btn sm danger" onClick={() => removeConn(c)} disabled={synced} title={synced ? "由 ssh_config 自动同步，请在配置文件中删除" : undefined}>删除</button>
+                      </>
+                    ) : g.id === LOCAL_ID ? (
+                      <button className="btn sm primary" onClick={() => setCreatingLocal(true)}>新建本地会话</button>
+                    ) : null}
+                  </td>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-      {creating && <LocalSessionDialog onClose={() => setCreating(false)} onCreated={(s) => { setCreating(false); nav(`/sessions/${s.id}`); }} />}
-      {picking && (
-        <Modal title="从保存的连接打开会话" onClose={() => setPicking(false)}>
-          <div className="pick-list">
-            {conns.map((c) => (
-              <button key={c.id} className="pick" onClick={() => { setPicking(false); setOpening(c); }}>
-                <b>{c.name}</b>
-                <span className="mono note">{c.kind === "ssh" && c.ssh ? `${c.ssh.user}@${c.ssh.host}:${c.ssh.port}` : c.local?.shell || "本地 Shell"}</span>
-                {c.kind === "ssh" && <span className="note">{c.has_credential ? "已保存凭据" : "需要输入凭据"}</span>}
-              </button>
-            ))}
-          </div>
-        </Modal>
-      )}
+                {open && (
+                  <tr className="grp-sub">
+                    <td colSpan={7}>
+                      {g.sessions.length === 0 ? <div className="note">还没有会话</div> : (
+                        <table className="subtbl">
+                          <thead><tr><th>名称</th><th>状态</th><th>控制权</th><th>模式</th><th>执行</th><th className="num">待审批</th><th className="num">观察者</th><th className="num">授权</th><th>创建时间</th><th></th></tr></thead>
+                          <tbody>
+                            {g.sessions.map((s) => (
+                              <tr key={s.id} data-session={s.id}>
+                                <td><Link to={`/sessions/${s.id}`}><b>{s.name}</b></Link><div className="note mono">{s.id}{c ? "" : ` · ${s.target}`}</div></td>
+                                <td><SessionStateBadge state={s.state} /></td>
+                                <td><ControllerBadge controller={s.controller} /> {s.sensitive && <Badge tone="red">敏感</Badge>}</td>
+                                <td><ModeBadge mode={s.mode} /></td>
+                                <td>{s.busy ? <Badge tone="amber">执行中{s.running_op ? ` ${s.running_op}` : ""}</Badge> : <span className="note">空闲</span>}</td>
+                                <td className="num">{s.pending_approvals + s.waiting_human > 0 ? <Badge tone="amber">{s.pending_approvals + s.waiting_human}</Badge> : "0"}</td>
+                                <td className="num">{s.viewers}{s.agent_viewers > 0 ? ` + ${s.agent_viewers} agent` : ""}</td>
+                                <td className="num">{s.active_grants}</td>
+                                <td>{fmtTime(s.created_at)}</td>
+                                <td className="actions">
+                                  <button className="btn sm primary" onClick={() => nav(`/sessions/${s.id}`)}>打开</button>
+                                  {s.state === "disconnected" && <button className="btn sm" onClick={() => setReconnecting({ session: s, conn: c })}>重新连接</button>}
+                                  {s.state !== "terminated" && <button className="btn sm danger" onClick={() => terminate(s)}>终止</button>}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      )}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            );
+          })}
+        </table>
+      </div>
+
+      {creatingLocal && <LocalSessionDialog onClose={() => setCreatingLocal(false)} onCreated={(s) => { setCreatingLocal(false); nav(`/sessions/${s.id}`); }} />}
+      {editing && <ConnectionDialog conn={editing === "new" ? null : editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
+      {copying && <ConnectionDialog conn={null} copyFrom={copying} onClose={() => setCopying(null)} onSaved={() => { setCopying(null); toast("已复制"); load(); }} />}
       {opening && (
         <ConnectFlow
           title={`打开会话：${opening.name}`}
@@ -84,8 +210,30 @@ export function Sessions() {
           onCancel={() => setOpening(null)}
         />
       )}
+      {reconnecting && (
+        <ConnectFlow
+          title={`重新连接：${reconnecting.session.name}`}
+          askCredential={credentialNeeded(reconnecting.session.kind, reconnecting.conn?.ssh?.auth_method, reconnecting.conn?.has_credential ?? reconnecting.session.kind !== "ssh", reconnecting.conn?.ssh?.identity_file, reconnecting.conn?.ssh?.key_id)}
+          begin={(cred?: Credential) => post<ConnectResult>(`/api/sessions/${encodeURIComponent(reconnecting.session.id)}/reconnect`, cred ? { credential: cred } : {})}
+          onDone={() => { setReconnecting(null); toast("已重新连接"); load(); }}
+          onCancel={() => setReconnecting(null)}
+        />
+      )}
     </>
   );
+}
+
+// "2 运行中 · 1 已断开" style summary of a group's sessions.
+function SessionSummary({ sessions }: { sessions: Session[] }) {
+  if (sessions.length === 0) return <span className="note">无会话</span>;
+  const count = (st: Session["state"]) => sessions.filter((s) => s.state === st).length;
+  const parts: React.ReactNode[] = [];
+  const running = count("running"), starting = count("starting"), disconnected = count("disconnected"), terminated = count("terminated");
+  if (running) parts.push(<Badge key="r" tone="green">{running} 运行中</Badge>);
+  if (starting) parts.push(<Badge key="s" tone="teal">{starting} 连接中</Badge>);
+  if (disconnected) parts.push(<Badge key="d" tone="amber">{disconnected} 已断开</Badge>);
+  if (terminated) parts.push(<Badge key="t" tone="grey">{terminated} 已结束</Badge>);
+  return <span className="chips">{parts}</span>;
 }
 
 function LocalSessionDialog({ onClose, onCreated }: { onClose: () => void; onCreated: (s: Session) => void }) {
