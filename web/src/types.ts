@@ -167,6 +167,7 @@ export interface GrantCreated {
   base_url: string;
   ssh_command?: string;
   ssh_user?: string;
+  notes: { cli: string; mcp: string; ssh?: string };
 }
 export type GrantResult = GrantCreated;
 

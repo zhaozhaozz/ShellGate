@@ -127,13 +127,21 @@ type GrantInput struct {
 type GrantResult struct {
 	Grant       model.Grant    `json:"grant"`
 	Token       string         `json:"token"`
-	Ticket      string         `json:"ticket"`       // full text for one-shot pasting
+	Ticket      string         `json:"ticket"`       // full text covering every access method
+	Notes       TicketNotes    `json:"notes"`        // one complete, self-contained note per access method
 	CLICommands string         `json:"cli_commands"` // sgsh snippet
 	MCPConfig   map[string]any `json:"mcp_config"`
 	SSHCommand  string         `json:"ssh_command,omitempty"`
 	SSHUser     string         `json:"ssh_user,omitempty"` // user name in the ssh snippet (the shell's real user)
 	MCPURL      string         `json:"mcp_url"`
 	BaseURL     string         `json:"base_url"`
+}
+
+// TicketNotes are the paste-ready instructions for an agent, one per method.
+type TicketNotes struct {
+	CLI string `json:"cli"`
+	MCP string `json:"mcp"`
+	SSH string `json:"ssh,omitempty"`
 }
 
 // GrantUpdate carries the editable fields; nil means unchanged.
@@ -303,14 +311,6 @@ func (s *Service) ticket(g model.Grant, v model.Session, token string) GrantResu
 	if sshHost != "" {
 		sshCmd = fmt.Sprintf("ssh -p %s %s@%s", sshPort, sshUser, sshHost)
 	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "请通过 ShellGate 操作共享终端会话「%s」（%s）。允许：%s。%s%s。\n", v.Name, v.Target, strings.Join(caps, "、"), approval, validity)
-	fmt.Fprintf(&b, "接入方式一（CLI）：\n  %s\n", strings.ReplaceAll(cli, "\n", "\n  "))
-	fmt.Fprintf(&b, "接入方式二（MCP）：POST %s/mcp，请求头 Authorization: Bearer %s\n", base, token)
-	if sshCmd != "" {
-		fmt.Fprintf(&b, "接入方式三（SSH）：%s  （密码即上面的令牌；`ssh ... 'cmd'` 提交单条命令）\n", sshCmd)
-	}
-	b.WriteString("说明：命令会经过规则审核，可能需要人工批准；人类可随时接管，接管期间你的操作会被拒绝，请稍后重试或请求协助。")
 	mcp := map[string]any{
 		"mcpServers": map[string]any{
 			"shellgate": map[string]any{
@@ -320,7 +320,47 @@ func (s *Service) ticket(g model.Grant, v model.Session, token string) GrantResu
 			},
 		},
 	}
-	return GrantResult{Grant: g, Token: token, Ticket: b.String(), CLICommands: cli, MCPConfig: mcp, SSHCommand: sshCmd, SSHUser: sshUser, MCPURL: base + "/mcp", BaseURL: base}
+	mcpJSON, _ := json.MarshalIndent(mcp, "", "  ")
+
+	intro := fmt.Sprintf("请通过 ShellGate 操作共享终端会话「%s」（%s）。允许：%s。%s%s。", v.Name, v.Target, strings.Join(caps, "、"), approval, validity)
+	rules := "说明：命令会经过规则审核，可能需要人工批准；人类可随时接管，接管期间你的操作会被拒绝，请稍后重试或请求协助。人类可能随时调整你的能力或有效期。"
+	indent := func(t string) string { return "  " + strings.ReplaceAll(t, "\n", "\n  ") }
+
+	notes := TicketNotes{}
+	notes.CLI = strings.Join([]string{
+		intro,
+		"接入方式（CLI，sgsh 是 ShellGate 的命令行助手）：",
+		indent(cli),
+		"退出码：命令自身的退出码；126 被拒绝；125 已取消/结果未知；124 超时仍在运行（用 sgsh wait <op>）；75 人类正在控制或敏感模式（稍后重试或 sgsh assist 请求协助）；77 授权已撤销或过期。",
+		"需要键盘交互时用 sgsh interact 申请交互模式再 sgsh input；需要密码/MFA 时用 sgsh assist --sensitive 交给人类。",
+		rules,
+	}, "\n")
+	notes.MCP = strings.Join([]string{
+		intro,
+		fmt.Sprintf("接入方式（MCP，Streamable HTTP）：地址 %s/mcp，请求头 Authorization: Bearer %s。客户端配置：", base, token),
+		indent(string(mcpJSON)),
+		"工具：session_info 查看状态；exec_command 提交单行命令，用 wait_operation / get_operation 取结果与退出码；read_output 读终端；request_interactive + send_input 处理交互程序；request_assist 交给人类处理密码/MFA。",
+		rules,
+	}, "\n")
+	if sshCmd != "" {
+		notes.SSH = strings.Join([]string{
+			intro,
+			"接入方式（SSH，用任意 ssh 客户端）：",
+			indent(fmt.Sprintf("%s 'pwd'      # 提交单条命令并等待结果\n%s            # 附加到会话（自动申请交互模式）", sshCmd, sshCmd)),
+			fmt.Sprintf("用户名 %s 是目标 shell 的真实用户；密码就是令牌 %s（不是目标服务器的密码）。", sshUser, token),
+			"单条命令的退出码即命令自身状态；126 被拒绝；125 已取消/结果未知；124 超时。命令可能等待人工批准，请耐心等待。",
+			rules,
+		}, "\n")
+	}
+	var b strings.Builder
+	b.WriteString(intro + "\n")
+	fmt.Fprintf(&b, "接入方式一（CLI）：\n%s\n", indent(cli))
+	fmt.Fprintf(&b, "接入方式二（MCP）：POST %s/mcp，请求头 Authorization: Bearer %s\n", base, token)
+	if sshCmd != "" {
+		fmt.Fprintf(&b, "接入方式三（SSH）：%s  （密码即上面的令牌；`ssh ... 'cmd'` 提交单条命令）\n", sshCmd)
+	}
+	b.WriteString(rules)
+	return GrantResult{Grant: g, Token: token, Ticket: b.String(), Notes: notes, CLICommands: cli, MCPConfig: mcp, SSHCommand: sshCmd, SSHUser: sshUser, MCPURL: base + "/mcp", BaseURL: base}
 }
 
 func (s *Service) ListGrants(sessionID string) ([]model.Grant, error) {
