@@ -330,7 +330,7 @@ td.pattern { max-width: 280px; overflow-wrap: anywhere; }
 tbody.grp tr.grp-row { cursor: pointer; }
 tbody.grp tr.grp-row:hover td { background: #f2f5f9; }
 tbody.grp + tbody.grp tr.grp-row td { border-top: 1px solid var(--line); }
-.chev { display: inline-block; width: 14px; color: var(--muted); font-size: 11px; margin-right: 4px; user-select: none; }
+.chev { display: inline-block; width: 22px; color: var(--ink-2); font-size: 18px; line-height: 1; margin-right: 6px; user-select: none; vertical-align: -2px; }
 tr.grp-sub > td { padding: 0 12px 12px 34px; background: #fafbfd; }
 table.subtbl { width: 100%; font-size: 13px; }
 table.subtbl th { font-size: 11px; padding: 6px 10px; }
