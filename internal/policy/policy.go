@@ -234,11 +234,9 @@ func (e *Engine) forLocked(conn model.ConnectionPolicy) (Compiled, bool) {
 //
 //  1. interact: grant "approve every operation" → ask; a temporary approval
 //     → allow; otherwise the default interact action.
-//  2. exec: shell-policy deny → deny (nothing overrides it);
-//  3. grant "approve every operation" → ask;
-//  4. a temporary approval of this exact command → allow;
-//  5. otherwise the shell-policy decision. A command that cannot be parsed
-//     asks.
+//  2. exec: the grant's explicit allow / ask mode overrides command policy;
+//  3. in policy mode: deny → temporary approval → shell-policy result.
+//     A command that cannot be parsed asks.
 func (e *Engine) Evaluate(in Input) model.Decision {
 	d, _ := e.Explain(in)
 	return d
@@ -249,7 +247,11 @@ func (e *Engine) Evaluate(in Input) model.Decision {
 func (e *Engine) Explain(in Input) (model.Decision, *shellpolicy.Result) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	requireApproval := in.Grant != nil && in.Grant.RequireApproval
+	mode := model.ExecutionPolicy
+	if in.Grant != nil {
+		mode = in.Grant.EffectiveExecutionMode()
+	}
+	requireApproval := mode == model.ExecutionAsk
 	grantAsk := model.Decision{Action: model.ActionAsk, Reason: "授权要求每个操作都经人工批准", Source: "grant"}
 
 	if in.Kind == model.OpInteract {
@@ -266,6 +268,14 @@ func (e *Engine) Explain(in Input) (model.Decision, *shellpolicy.Result) {
 		return model.Decision{Action: def, Reason: "交互模式申请，按默认交互动作处理", Source: "default"}, nil
 	}
 
+	if mode == model.ExecutionAllow {
+		return model.Decision{Action: model.ActionAllow, Reason: "授权的执行策略为全部放行，跳过命令策略", Source: "grant", Cwd: in.Cwd}, nil
+	}
+	if requireApproval {
+		grantAsk.Cwd = in.Cwd
+		return grantAsk, nil
+	}
+
 	pol, _ := e.forLocked(in.Conn)
 	res, err := pol.Effective.Evaluate(in.Command, Env(in))
 	var dec model.Decision
@@ -279,10 +289,6 @@ func (e *Engine) Explain(in Input) (model.Decision, *shellpolicy.Result) {
 	}
 	if dec.Action == model.ActionDeny {
 		return dec, res
-	}
-	if requireApproval {
-		grantAsk.Category, grantAsk.Cwd = dec.Category, dec.Cwd
-		return grantAsk, res
 	}
 	if r := e.matchTemp(in); r != nil {
 		d := approvalDecision(r)

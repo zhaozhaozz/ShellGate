@@ -215,3 +215,57 @@ test("policy: a connection gets its own policy, and agents on it are judged by i
   await cancelPending();
   await page.request.post(`/api/sessions/${id}/terminate`);
 });
+
+
+test("grant execution modes persist and govern real agent commands", async ({ page }) => {
+  const id = await openLocalSession(page, "e2e-execution-modes");
+  await page.getByRole("button", { name: "创建授权" }).click();
+  const ticket = page.getByRole("dialog", { name: /创建授权/ });
+  const token = (await ticket.locator(".ticket-token .token").innerText()).trim();
+  await ticket.getByRole("button", { name: "交还给 Agent 并完成" }).click();
+  const headers = { Authorization: `Bearer ${token}` };
+  const grants = await (await page.request.get(`/api/grants?session_id=${id}`)).json();
+  const grant = grants[0];
+  const editor = page.locator(`[data-grant="${grant.id}"]`);
+  await expect(editor.getByRole("radio", { name: "按策略", exact: true })).toBeChecked();
+  const submit = async (command: string) => {
+    const r = await page.request.post(`/api/agent/sessions/${id}/exec`, { headers, data: { command } });
+    expect(r.ok(), await r.text()).toBeTruthy();
+    return r.json();
+  };
+  const idle = async () => {
+    await expect.poll(async () => (await (await page.request.get(`/api/sessions/${id}`)).json()).busy).toBe(false);
+  };
+  // A harmless command is deliberately denied by this connection's policy.
+  const file = "policy:\n  id: e2e-modes\n  defaultAction: reject\nactions:\n  reject: {effectiveAction: deny}\n";
+  const own = await page.request.put("/api/policy/connections/adhoc/own", { data: { own: true } });
+  expect(own.ok()).toBeTruthy();
+  expect((await page.request.put("/api/policy/rule-file?connection_id=adhoc", { data: { rule_file: file } })).ok()).toBeTruthy();
+  expect((await submit("pwd")).state).toBe("denied");
+  await editor.getByRole("radio", { name: "每条询问", exact: true }).click();
+  await expect(editor.getByRole("radio", { name: "每条询问", exact: true })).toBeChecked();
+  const ask = await submit("pwd");
+  expect(ask.state).toBe("pending_approval");
+  expect(ask.decision.source).toBe("grant");
+  await page.request.post(`/api/ops/${ask.id}/cancel`);
+  await editor.getByRole("radio", { name: "全部放行", exact: true }).click();
+  await expect(editor.getByRole("radio", { name: "全部放行", exact: true })).toBeChecked();
+  const allowed = await submit("pwd");
+  expect(allowed.decision.action).toBe("allow");
+  await idle();
+  await page.reload();
+  await expect(page.locator(`[data-grant="${grant.id}"]`).getByRole("radio", { name: "全部放行", exact: true })).toBeChecked();
+  // Even unconditional execution retains command validation and human takeover.
+  expect((await page.request.post(`/api/agent/sessions/${id}/exec`, { headers, data: { command: "echo ok\u0015pwd" } })).status()).toBe(400);
+  await page.request.post(`/api/sessions/${id}/control`, { data: { action: "take" } });
+  expect((await page.request.post(`/api/agent/sessions/${id}/exec`, { headers, data: { command: "pwd" } })).status()).toBe(409);
+  await page.request.post(`/api/sessions/${id}/control`, { data: { action: "release" } });
+  expect((await page.request.patch(`/api/grants/${grant.id}`, { data: { execution_mode: "invalid" } })).status()).toBe(400);
+  const legacy = await page.request.patch(`/api/grants/${grant.id}`, { data: { require_approval: true } });
+  expect((await legacy.json()).execution_mode).toBe("ask");
+  const explicit = await page.request.patch(`/api/grants/${grant.id}`, { data: { require_approval: true, execution_mode: "policy" } });
+  expect((await explicit.json()).require_approval).toBe(false);
+  // Restore global inheritance using the supported endpoint.
+  await page.request.put("/api/policy/connections/adhoc/own", { data: { own: false } });
+  await page.request.post(`/api/sessions/${id}/terminate`);
+});

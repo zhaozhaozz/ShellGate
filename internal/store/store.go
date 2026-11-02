@@ -92,6 +92,12 @@ CREATE INDEX IF NOT EXISTS audit_session ON audit(session_id, ts);
 			return err
 		}
 	}
+	if err := s.addColumn("grants", "execution_mode", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`UPDATE grants SET execution_mode=CASE WHEN require_approval=1 THEN 'ask' ELSE 'policy' END WHERE execution_mode=''`); err != nil {
+		return err
+	}
 	return s.migrateConnectionProxies()
 }
 
@@ -598,13 +604,13 @@ func (s *Store) MarkAllSessionsEnded() error {
 
 // ---- grants ----
 
-const grantCols = `id,session_id,agent_name,token_hash,capabilities,require_approval,note,ssh_public_key,expires_at,created_at,revoked_at,last_used_at`
+const grantCols = `id,session_id,agent_name,token_hash,capabilities,require_approval,note,ssh_public_key,expires_at,created_at,revoked_at,last_used_at,execution_mode`
 
 func scanGrant(r scanner) (model.Grant, string, error) {
 	var g model.Grant
 	var caps, created, hash string
 	var expires, revoked, used sql.NullString
-	if err := r.Scan(&g.ID, &g.SessionID, &g.AgentName, &hash, &caps, &g.RequireApproval, &g.Note, &g.SSHPublicKey, &expires, &created, &revoked, &used); err != nil {
+	if err := r.Scan(&g.ID, &g.SessionID, &g.AgentName, &hash, &caps, &g.RequireApproval, &g.Note, &g.SSHPublicKey, &expires, &created, &revoked, &used, &g.ExecutionMode); err != nil {
 		return g, "", err
 	}
 	_ = json.Unmarshal([]byte(caps), &g.Capabilities)
@@ -615,8 +621,8 @@ func scanGrant(r scanner) (model.Grant, string, error) {
 
 func (s *Store) CreateGrant(g model.Grant, tokenHash string) error {
 	caps, _ := json.Marshal(g.Capabilities)
-	_, err := s.db.Exec(`INSERT INTO grants(`+grantCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-		g.ID, g.SessionID, g.AgentName, tokenHash, string(caps), g.RequireApproval, g.Note, g.SSHPublicKey, tsp(g.ExpiresAt), ts(g.CreatedAt), tsp(g.RevokedAt), tsp(g.LastUsedAt))
+	_, err := s.db.Exec(`INSERT INTO grants(`+grantCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		g.ID, g.SessionID, g.AgentName, tokenHash, string(caps), g.EffectiveExecutionMode() == model.ExecutionAsk, g.Note, g.SSHPublicKey, tsp(g.ExpiresAt), ts(g.CreatedAt), tsp(g.RevokedAt), tsp(g.LastUsedAt), g.EffectiveExecutionMode())
 	return err
 }
 
@@ -663,8 +669,8 @@ func (s *Store) ListGrants(sessionID string) ([]model.Grant, error) {
 // UpdateGrant rewrites the editable fields of a grant.
 func (s *Store) UpdateGrant(g model.Grant) error {
 	caps, _ := json.Marshal(g.Capabilities)
-	_, err := s.db.Exec(`UPDATE grants SET agent_name=?, capabilities=?, require_approval=?, note=?, ssh_public_key=?, expires_at=? WHERE id=?`,
-		g.AgentName, string(caps), g.RequireApproval, g.Note, g.SSHPublicKey, tsp(g.ExpiresAt), g.ID)
+	_, err := s.db.Exec(`UPDATE grants SET agent_name=?, capabilities=?, require_approval=?, note=?, ssh_public_key=?, expires_at=?, execution_mode=? WHERE id=?`,
+		g.AgentName, string(caps), g.EffectiveExecutionMode() == model.ExecutionAsk, g.Note, g.SSHPublicKey, tsp(g.ExpiresAt), g.EffectiveExecutionMode(), g.ID)
 	return err
 }
 

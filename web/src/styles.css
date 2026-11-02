@@ -415,6 +415,10 @@ table.subtbl td { padding: 6px 10px; }
 .grant-edit .exp .lbl { color: var(--muted); }
 .grant-edit .exp select { width: auto; padding: 2px 6px; font-size: 12px; }
 .grant-edit .ops { display: flex; gap: 6px; margin-top: 8px; }
+.grant-execution { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin: 8px 0; }
+.grant-execution .choice label { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; }
+.grant-execution .choice input { display: inline-block; margin: 0; accent-color: var(--teal); }
+.grant-execution .choice label:has(input:disabled) { cursor: default; opacity: 0.7; }
 .grant-edit.compact .caps { gap: 3px 10px; }
 
 /* ---- ticket v2: token + one tab per access method ---- */

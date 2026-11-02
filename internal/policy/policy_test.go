@@ -110,7 +110,7 @@ func TestGrantAndTemporaryApprovals(t *testing.T) {
 	if d := exec(e, "sudo -n true", g, func(in *Input) { in.SessionID = "other" }); d.Action != model.ActionAsk {
 		t.Fatalf("temporary approval is per session: %+v", d)
 	}
-	// Nothing overrides a deny.
+	// Temporary approvals never override a policy deny.
 	if d := exec(e, "mkfs.ext4 /dev/sda"); d.Action != model.ActionDeny {
 		t.Fatalf("deny overridden: %+v", d)
 	}
@@ -122,8 +122,8 @@ func TestGrantAndTemporaryApprovals(t *testing.T) {
 	if d := exec(e, "sudo -n true", grant); d.Action != model.ActionAsk {
 		t.Fatalf("require approval before temporary approval: %+v", d)
 	}
-	if d := exec(e, "rm -rf /", grant); d.Action != model.ActionDeny {
-		t.Fatalf("deny beats require approval: %+v", d)
+	if d := exec(e, "rm -rf /", grant); d.Action != model.ActionAsk {
+		t.Fatalf("ask mode must ask even for policy denies: %+v", d)
 	}
 	// Interact requests use the default interact action.
 	if d := e.Evaluate(Input{Kind: model.OpInteract, Command: "vim", AgentName: "a", SessionID: "s"}); d.Action != model.ActionAsk || d.Source != "default" {
@@ -226,5 +226,36 @@ func TestConnectionOwnPolicy(t *testing.T) {
 	}
 	if _, isOwn := e.For(model.ConnectionPolicy{ConnectionID: "con_a", CommandPolicy: bad}); isOwn {
 		t.Fatal("broken own policy reported as in effect")
+	}
+}
+
+func TestGrantExecutionModes(t *testing.T) {
+	e := engine(t, model.CommandPolicy{})
+	for _, tc := range []struct {
+		mode    model.ExecutionMode
+		command string
+		want    model.Action
+	}{
+		{model.ExecutionPolicy, "pwd", model.ActionAllow},
+		{model.ExecutionPolicy, "sudo true", model.ActionAsk},
+		{model.ExecutionPolicy, "rm -rf /", model.ActionDeny},
+		{model.ExecutionAllow, "pwd", model.ActionAllow},
+		{model.ExecutionAllow, "sudo true", model.ActionAllow},
+		{model.ExecutionAllow, "rm -rf /", model.ActionAllow},
+		{model.ExecutionAsk, "pwd", model.ActionAsk},
+		{model.ExecutionAsk, "sudo true", model.ActionAsk},
+		{model.ExecutionAsk, "rm -rf /", model.ActionAsk},
+	} {
+		t.Run(string(tc.mode)+"/"+tc.command, func(t *testing.T) {
+			d := exec(e, tc.command, func(in *Input) { in.Grant = &model.Grant{ExecutionMode: tc.mode} })
+			if d.Action != tc.want || d.Cwd != proj {
+				t.Fatalf("got %+v, want %s", d, tc.want)
+			}
+		})
+	}
+	// Unconditional command execution does not grant unreviewed interactive entry.
+	d := e.Evaluate(Input{Kind: model.OpInteract, Grant: &model.Grant{ExecutionMode: model.ExecutionAllow}})
+	if d.Action != model.ActionAsk {
+		t.Fatalf("interactive entry bypassed review: %+v", d)
 	}
 }

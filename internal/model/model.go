@@ -257,21 +257,45 @@ type Op struct {
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
 }
 
+type ExecutionMode string
+
+const (
+	ExecutionPolicy ExecutionMode = "policy"
+	ExecutionAllow  ExecutionMode = "allow"
+	ExecutionAsk    ExecutionMode = "ask"
+)
+
+func (m ExecutionMode) Valid() bool {
+	return m == ExecutionPolicy || m == ExecutionAllow || m == ExecutionAsk
+}
+
 // Grant shares one session with one agent. The token is returned once at
 // creation and stored hashed.
 type Grant struct {
-	ID              string       `json:"id"`
-	SessionID       string       `json:"session_id"`
-	AgentName       string       `json:"agent_name"`
-	Capabilities    []Capability `json:"capabilities"`
-	RequireApproval bool         `json:"require_approval"` // every exec/interact goes to the human unless the command policy denies it
-	Note            string       `json:"note,omitempty"`
-	SSHPublicKey    string       `json:"ssh_public_key,omitempty"` // optional: authenticate the agent's SSH client by key instead of token
-	ExpiresAt       *time.Time   `json:"expires_at,omitempty"`
-	CreatedAt       time.Time    `json:"created_at"`
-	RevokedAt       *time.Time   `json:"revoked_at,omitempty"`
-	LastUsedAt      *time.Time   `json:"last_used_at,omitempty"`
-	Status          string       `json:"status"` // computed: active | expired | revoked | session_ended
+	ID              string        `json:"id"`
+	SessionID       string        `json:"session_id"`
+	AgentName       string        `json:"agent_name"`
+	Capabilities    []Capability  `json:"capabilities"`
+	ExecutionMode   ExecutionMode `json:"execution_mode"`
+	RequireApproval bool          `json:"require_approval"` // legacy alias for execution_mode=ask
+	Note            string        `json:"note,omitempty"`
+	SSHPublicKey    string        `json:"ssh_public_key,omitempty"` // optional: authenticate the agent's SSH client by key instead of token
+	ExpiresAt       *time.Time    `json:"expires_at,omitempty"`
+	CreatedAt       time.Time     `json:"created_at"`
+	RevokedAt       *time.Time    `json:"revoked_at,omitempty"`
+	LastUsedAt      *time.Time    `json:"last_used_at,omitempty"`
+	Status          string        `json:"status"` // computed: active | expired | revoked | session_ended
+}
+
+// EffectiveExecutionMode also supports records and callers using the old flag.
+func (g Grant) EffectiveExecutionMode() ExecutionMode {
+	if g.ExecutionMode.Valid() {
+		return g.ExecutionMode
+	}
+	if g.RequireApproval {
+		return ExecutionAsk
+	}
+	return ExecutionPolicy
 }
 
 func (g *Grant) Has(c Capability) bool {

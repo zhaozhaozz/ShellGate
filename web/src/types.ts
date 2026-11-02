@@ -173,12 +173,15 @@ export interface Op {
   finished_at?: string;
 }
 
+export type ExecutionMode = "allow" | "policy" | "ask";
+
 export interface Grant {
   id: string;
   session_id: string;
   agent_name: string;
   capabilities: Capability[];
   require_approval: boolean;
+  execution_mode: ExecutionMode;
   note?: string;
   ssh_public_key?: string;
   expires_at?: string;
@@ -208,6 +211,7 @@ export interface GrantUpdate {
   agent_name?: string;
   capabilities?: Capability[];
   require_approval?: boolean;
+  execution_mode?: ExecutionMode;
   expires_in?: number;
   note?: string;
   ssh_public_key?: string;

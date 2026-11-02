@@ -139,3 +139,43 @@ func TestMigrateRuleColumns(t *testing.T) {
 		t.Fatalf("rules after migration: %+v", rules)
 	}
 }
+
+func TestMigrateGrantExecutionMode(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`ALTER TABLE grants DROP COLUMN execution_mode`); err != nil {
+		t.Fatal(err)
+	}
+	for _, flag := range []int{0, 1} {
+		if _, err := st.db.Exec(`INSERT INTO grants(id,session_id,agent_name,token_hash,capabilities,require_approval,created_at) VALUES(?, 's', 'a', ?, '[]', ?, ?)`, string(rune('a'+flag)), string(rune('a'+flag)), flag, ts(time.Now())); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st.Close()
+	st, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	for id, want := range map[string]model.ExecutionMode{"a": model.ExecutionPolicy, "b": model.ExecutionAsk} {
+		g, err := st.GetGrant(id)
+		if err != nil || g.ExecutionMode != want {
+			t.Fatalf("migration %s: %+v, %v", id, g, err)
+		}
+		g.ExecutionMode = model.ExecutionAllow
+		if err := st.UpdateGrant(g); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Migration is idempotent and must not restore the old boolean value.
+	if err := st.migrate(); err != nil {
+		t.Fatal(err)
+	}
+	g, err := st.GetGrant("b")
+	if err != nil || g.ExecutionMode != model.ExecutionAllow || g.RequireApproval {
+		t.Fatalf("round-trip: %+v, %v", g, err)
+	}
+}

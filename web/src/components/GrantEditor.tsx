@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { patch } from "../api";
-import type { Capability, Grant, GrantUpdate } from "../types";
+import type { Capability, ExecutionMode, Grant, GrantUpdate } from "../types";
 import { errMsg, remaining, timeAgo } from "../util";
 import { GrantStatusBadge } from "./Bits";
 import { useToast } from "./Toast";
@@ -12,6 +12,11 @@ const EDITABLE: { cap: Capability; label: string; hint: string }[] = [
   { cap: "assist", label: "请求人工协助", hint: "请求人类协助 / 进入敏感模式" },
 ];
 const EXPIRES: [string, string][] = [["0", "不限"], ["1800", "30 分钟"], ["3600", "1 小时"], ["28800", "8 小时"], ["86400", "24 小时"], ["604800", "7 天"]];
+const EXECUTION_MODES: { value: ExecutionMode; label: string; hint: string }[] = [
+  { value: "allow", label: "全部放行", hint: "跳过命令策略，命令直接执行，包括原本会拒绝的命令。" },
+  { value: "policy", label: "按策略", hint: "按连接的危险类别、规则文件、白名单和临时放行判定。" },
+  { value: "ask", label: "每条询问", hint: "每条命令都等待人工批准，包括原本会允许或拒绝的命令；临时放行不跳过询问。" },
+];
 
 // GrantEditor edits one grant in place: name, capabilities, approval
 // requirement and expiry are PATCHed immediately and take effect on the
@@ -70,7 +75,15 @@ export function GrantEditor({ grant, compact, onChanged, onRevoke, onDelete }: {
         {EDITABLE.map(({ cap, label, hint }) => (
           <label key={cap} title={hint}><input type="checkbox" checked={has(cap)} disabled={!live || busy} onChange={(e) => toggleCap(cap, e.target.checked)} />{label}</label>
         ))}
-        <label title="开启后即使策略允许也会进入审批；拒绝规则仍直接拒绝"><input type="checkbox" checked={grant.require_approval} disabled={!live || busy} onChange={(e) => void update({ require_approval: e.target.checked })} />每条命令需审批</label>
+      </div>
+      <div className="grant-execution">
+        <span className="note">执行策略</span>
+        <div className="choice" role="radiogroup" aria-label={`${grant.agent_name} 的执行策略`}>
+          {EXECUTION_MODES.map(({ value, label, hint }) => (
+            <label key={value} title={hint}><input type="radio" name={`execution-${grant.id}`} checked={grant.execution_mode === value} disabled={!live || busy} onChange={() => void update({ execution_mode: value })} />{label}</label>
+          ))}
+        </div>
+        <div className="note">{EXECUTION_MODES.find((m) => m.value === grant.execution_mode)?.hint}</div>
       </div>
       <div className="exp">
         <span className="lbl">有效期</span>

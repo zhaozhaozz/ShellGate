@@ -122,13 +122,14 @@ func (s *Service) Resolve(opID, note string) (model.Op, error) {
 // ---- grants ----
 
 type GrantInput struct {
-	SessionID       string             `json:"session_id"`
-	AgentName       string             `json:"agent_name"`
-	Capabilities    []model.Capability `json:"capabilities"`
-	RequireApproval bool               `json:"require_approval"`
-	ExpiresIn       int                `json:"expires_in"` // seconds; 0 = no expiry
-	Note            string             `json:"note"`
-	SSHPublicKey    string             `json:"ssh_public_key"`
+	SessionID       string              `json:"session_id"`
+	AgentName       string              `json:"agent_name"`
+	Capabilities    []model.Capability  `json:"capabilities"`
+	RequireApproval bool                `json:"require_approval"`
+	ExecutionMode   model.ExecutionMode `json:"execution_mode"`
+	ExpiresIn       int                 `json:"expires_in"` // seconds; 0 = no expiry
+	Note            string              `json:"note"`
+	SSHPublicKey    string              `json:"ssh_public_key"`
 }
 
 type GrantResult struct {
@@ -153,12 +154,13 @@ type TicketNotes struct {
 
 // GrantUpdate carries the editable fields; nil means unchanged.
 type GrantUpdate struct {
-	AgentName       *string             `json:"agent_name"`
-	Capabilities    *[]model.Capability `json:"capabilities"`
-	RequireApproval *bool               `json:"require_approval"`
-	ExpiresIn       *int                `json:"expires_in"` // seconds from now; 0 = no expiry
-	Note            *string             `json:"note"`
-	SSHPublicKey    *string             `json:"ssh_public_key"`
+	AgentName       *string              `json:"agent_name"`
+	Capabilities    *[]model.Capability  `json:"capabilities"`
+	RequireApproval *bool                `json:"require_approval"`
+	ExecutionMode   *model.ExecutionMode `json:"execution_mode"`
+	ExpiresIn       *int                 `json:"expires_in"` // seconds from now; 0 = no expiry
+	Note            *string              `json:"note"`
+	SSHPublicKey    *string              `json:"ssh_public_key"`
 }
 
 // UpdateGrant changes capabilities, approval requirement, expiry, name or
@@ -187,7 +189,18 @@ func (s *Service) UpdateGrant(id string, in GrantUpdate) (model.Grant, error) {
 	}
 	if in.RequireApproval != nil {
 		g.RequireApproval = *in.RequireApproval
+		g.ExecutionMode = model.ExecutionPolicy
+		if *in.RequireApproval {
+			g.ExecutionMode = model.ExecutionAsk
+		}
 	}
+	if in.ExecutionMode != nil {
+		if !in.ExecutionMode.Valid() {
+			return g, errf(400, "invalid", "execution_mode must be allow, policy or ask")
+		}
+		g.ExecutionMode = *in.ExecutionMode
+	}
+	g.RequireApproval = g.EffectiveExecutionMode() == model.ExecutionAsk
 	if in.ExpiresIn != nil {
 		if *in.ExpiresIn <= 0 {
 			g.ExpiresAt = nil
@@ -205,7 +218,7 @@ func (s *Service) UpdateGrant(id string, in GrantUpdate) (model.Grant, error) {
 	if err := s.store.UpdateGrant(g); err != nil {
 		return g, err
 	}
-	s.Audit(model.AuditEvent{Type: "grant.update", Agent: "human", SessionID: g.SessionID, Detail: map[string]any{"grant_id": g.ID, "agent": g.AgentName, "capabilities": g.Capabilities, "require_approval": g.RequireApproval, "expires_at": g.ExpiresAt}})
+	s.Audit(model.AuditEvent{Type: "grant.update", Agent: "human", SessionID: g.SessionID, Detail: map[string]any{"grant_id": g.ID, "agent": g.AgentName, "capabilities": g.Capabilities, "require_approval": g.RequireApproval, "execution_mode": g.ExecutionMode, "expires_at": g.ExpiresAt}})
 	s.publish(Event{Kind: "grant", ID: g.ID, SessionID: g.SessionID})
 	s.publish(Event{Kind: "session", ID: g.SessionID, SessionID: g.SessionID})
 	return s.GetGrant(id)
@@ -226,6 +239,13 @@ func normalizeCaps(in []model.Capability) ([]model.Capability, error) {
 }
 
 func (s *Service) CreateGrant(in GrantInput) (GrantResult, error) {
+	mode := in.ExecutionMode
+	if mode == "" {
+		mode = (model.Grant{RequireApproval: in.RequireApproval}).EffectiveExecutionMode()
+	}
+	if !mode.Valid() {
+		return GrantResult{}, errf(400, "invalid", "execution_mode must be allow, policy or ask")
+	}
 	sess, err := s.Session(in.SessionID)
 	if err != nil {
 		return GrantResult{}, errf(404, "not_found", "session not found")
@@ -258,7 +278,7 @@ func (s *Service) CreateGrant(in GrantInput) (GrantResult, error) {
 	now := time.Now()
 	g := model.Grant{
 		ID: secret.RandomID("grant_"), SessionID: in.SessionID, AgentName: in.AgentName, Capabilities: caps,
-		RequireApproval: in.RequireApproval, Note: in.Note, SSHPublicKey: in.SSHPublicKey, CreatedAt: now, Status: "active",
+		ExecutionMode: mode, RequireApproval: mode == model.ExecutionAsk, Note: in.Note, SSHPublicKey: in.SSHPublicKey, CreatedAt: now, Status: "active",
 	}
 	if in.ExpiresIn > 0 {
 		exp := now.Add(time.Duration(in.ExpiresIn) * time.Second)
@@ -267,7 +287,7 @@ func (s *Service) CreateGrant(in GrantInput) (GrantResult, error) {
 	if err := s.store.CreateGrant(g, hash); err != nil {
 		return GrantResult{}, err
 	}
-	s.Audit(model.AuditEvent{Type: "grant.create", Agent: "human", SessionID: g.SessionID, Detail: map[string]any{"grant_id": g.ID, "agent": g.AgentName, "capabilities": caps, "require_approval": g.RequireApproval, "expires_at": g.ExpiresAt}})
+	s.Audit(model.AuditEvent{Type: "grant.create", Agent: "human", SessionID: g.SessionID, Detail: map[string]any{"grant_id": g.ID, "agent": g.AgentName, "capabilities": caps, "require_approval": g.RequireApproval, "execution_mode": g.ExecutionMode, "expires_at": g.ExpiresAt}})
 	s.publish(Event{Kind: "grant", ID: g.ID, SessionID: g.SessionID})
 	s.publish(Event{Kind: "session", ID: g.SessionID, SessionID: g.SessionID})
 	return s.ticket(g, v, token), nil
@@ -301,9 +321,12 @@ func (s *Service) ticket(g model.Grant, v model.Session, token string) GrantResu
 	if g.ExpiresAt != nil {
 		validity = "有效期至 " + g.ExpiresAt.Local().Format("2006-01-02 15:04")
 	}
-	approval := ""
-	if g.RequireApproval {
+	approval := "命令按策略判定；"
+	switch g.EffectiveExecutionMode() {
+	case model.ExecutionAsk:
 		approval = "每条命令都需要人工批准；"
+	case model.ExecutionAllow:
+		approval = "命令全部放行，不经命令策略；"
 	}
 	cli := fmt.Sprintf("sgsh connect %s %s\nsgsh exec 'pwd'            # 提交命令并等待结果\nsgsh output --follow       # 观察终端输出", base, token)
 	sshHost, sshPort := s.sshAdvertised()

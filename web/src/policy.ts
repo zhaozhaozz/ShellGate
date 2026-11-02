@@ -24,7 +24,7 @@ export const categoryLabel = (c?: string) => (c ? CATEGORY_LABEL[c] ?? c : "");
 
 // decisionSummary is the one-line "why" shown on approval cards.
 export function decisionSummary(d: Decision): string {
-  if (d.source === "grant") return "授权要求每条命令都经人工批准";
+  if (d.source === "grant") return d.action === "allow" ? "授权设置为全部放行" : "授权要求每条命令都经人工批准";
   if (d.source === "approval") return "临时放行";
   if (!d.category) return d.reason;
   return categoryLabel(d.category);
