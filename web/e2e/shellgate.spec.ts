@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { login, shot, sideHeadings } from "./helpers";
+import { agentSections, login, shot, sideHeadings } from "./helpers";
 
 test.beforeEach(async ({ page }) => { await login(page); });
 
@@ -31,10 +31,11 @@ test("sidebar groups the navigation and every page renders", async ({ page }) =>
   }
 });
 
-test("session: share first, pending request on top, terminate through the confirm dialog", async ({ page }) => {
+test("session: agent access grouped in one panel, approvals and temporary rules, terminate", async ({ page }) => {
   const id = await openLocalSession(page, "e2e-shell");
-  // No pending request: sharing leads the side panel; live state only in the strip.
-  expect(await sideHeadings(page)).toEqual(["共享授权", "控制", "命令策略", "操作记录"]);
+  // Side panel grouped by who it concerns; everything about the agent in the first panel.
+  expect(await sideHeadings(page)).toEqual(["Agent 访问", "人工控制", "操作记录"]);
+  expect(await agentSections(page)).toEqual(["授权与能力", "命令规则"]);
   await expect(page.locator(".control .ctl-badge")).toHaveCount(0);
   await expect(page.locator(".term-strip")).toContainText("控制权：人类");
 
@@ -56,13 +57,19 @@ test("session: share first, pending request on top, terminate through the confir
   });
   expect(r.ok(), `exec: ${r.status()} ${await r.text()}`).toBeTruthy();
   expect((await r.json()).state).toBe("pending_approval");
-  await expect(page.locator("aside.side .panel-head h2").first()).toHaveText("待处理");
+  await expect.poll(() => agentSections(page)).toEqual(["待审批", "授权与能力", "命令规则"]);
   await expect(page.locator(".ia-bar")).toBeVisible();
   // Long values (the directory) wrap inside the card instead of overflowing it.
   expect(await page.locator("aside.side .approval").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   await shot(page, "session-pending");
-  await page.locator("aside.side .approval").getByRole("button", { name: "批准本次" }).click();
-  await expect(page.locator("aside.side .panel-head h2").first()).toHaveText("共享授权");
+  // Approving with a temporary rule: the rule shows up under 命令规则 and can be revoked there.
+  await page.locator("aside.side .approval").getByRole("button", { name: "批准并临时放行" }).click();
+  await expect.poll(() => agentSections(page)).toEqual(["授权与能力", "命令规则"]);
+  const rule = page.locator(".temp-rule", { hasText: "curl -sS --max-time 1" });
+  await expect(rule).toBeVisible();
+  await shot(page, "session-rules");
+  await rule.getByRole("button", { name: "撤销" }).click();
+  await expect(rule).toHaveCount(0);
 
   // Terminate: the in-app confirm dialog names the action; cancelling keeps the session.
   await page.locator(".control").getByRole("button", { name: "终止会话" }).click();
@@ -75,7 +82,7 @@ test("session: share first, pending request on top, terminate through the confir
   await page.getByRole("dialog", { name: "终止整个会话？" }).getByRole("button", { name: "终止会话" }).click();
   await expect(page.locator(".session-notice")).toContainText("会话已终止");
   await expect(page.locator(".term-strip")).toContainText("会话状态：已终止");
-  await expect(page.locator("aside.side .panel-head h2", { hasText: "控制" })).toHaveCount(0);
+  expect(await sideHeadings(page)).toEqual(["Agent 访问", "操作记录"]);
   await shot(page, "session-terminated");
 });
 

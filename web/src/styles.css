@@ -267,6 +267,15 @@ td.pattern { max-width: 280px; overflow-wrap: anywhere; }
 .share-hint { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12.5px; color: #8a5a00; background: var(--amber-soft); border: 1px solid #f1dfa6; border-radius: var(--radius); padding: 6px 10px; margin-bottom: 10px; }
 .side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .side .panel-body { padding: 12px 14px; }
+/* Sections inside one side panel (e.g. "Agent 访问": 待审批 / 授权与能力 / 命令规则). */
+.side-section + .side-section { border-top: 1px solid var(--line-2); margin-top: 14px; padding-top: 12px; }
+.side-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.side-section-head h3 { margin: 0; font-size: 13px; color: var(--ink); }
+.rule-kv { display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 6px 10px; margin: 0 0 10px; font-size: 12.5px; }
+.rule-kv dt { color: var(--muted); }
+.rule-kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.temp-rule .mono { word-break: break-all; }
+.temp-rule + .temp-rule { margin-top: 6px; }
 @media (max-width: 1100px) {
   .session-body { grid-template-columns: 1fr; }
   .session-page { min-height: 0; }
@@ -447,7 +456,6 @@ table.trace td { vertical-align: top; }
 .conn-policy .path-list li:last-child { border-bottom: 0; }
 .form-section { border-top: 1px solid var(--line); padding-top: 14px; margin: 6px 0 12px; }
 .form-section h3 { margin-bottom: 2px; }
-.policy-summary { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; overflow-wrap: anywhere; }
 .ia-bar .ia-why { margin-left: 8px; padding: 1px 8px; border-radius: 10px; background: rgba(242,193,78,0.18); color: #f2c14e; font-size: 12px; }
 .test-stages { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
 .test-stages .stage { font-weight: 600; color: var(--ink-2); min-width: 72px; }

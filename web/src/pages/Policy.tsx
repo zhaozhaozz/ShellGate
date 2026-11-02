@@ -5,7 +5,7 @@ import { ActionBadge, ActionPicker, Badge, Empty, Tabs } from "../components/Bit
 import { useConfirm } from "../components/Confirm";
 import { useToast } from "../components/Toast";
 import { useEvents } from "../events";
-import { categoryLabel } from "../policy";
+import { categoryLabel, exactCommand } from "../policy";
 import type { Action, Connection, ConnectionPolicy, OpKind, PolicyTestResult, PolicyView, Rule, Session } from "../types";
 import { errMsg, fmtTime } from "../util";
 
@@ -169,12 +169,6 @@ function TempRules() {
   );
 }
 
-// exactCommand turns the anchored, quoted pattern of a temporary approval
-// back into the command text.
-function exactCommand(p?: string): string {
-  if (!p) return "";
-  return p.replace(/^\^/, "").replace(/\$$/, "").replace(/\\([\\.+*?()|[\]{}^$])/g, "$1");
-}
 
 // ---- test ----
 

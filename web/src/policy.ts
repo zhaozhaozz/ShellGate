@@ -38,3 +38,10 @@ export function appendUnique(list: string[], add: string[]): string[] {
   for (const v of add) if (v && !out.includes(v)) out.push(v);
   return out;
 }
+
+// exactCommand turns the anchored, quoted pattern of a temporary approval
+// back into the command text.
+export function exactCommand(p?: string): string {
+  if (!p) return "";
+  return p.replace(/^\^/, "").replace(/\$$/, "").replace(/\\([\\.+*?()|[\]{}^$])/g, "$1");
+}

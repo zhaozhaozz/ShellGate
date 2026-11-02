@@ -14,8 +14,9 @@ import { OpsList } from "../components/OpsList";
 import { Terminal } from "../components/Terminal";
 import { useToast } from "../components/Toast";
 import { useEvents } from "../events";
-import type { ConnectionPolicy, Connection, ConnectResult, Credential, Grant, GrantCreated, Op, Session } from "../types";
-import { errMsg } from "../util";
+import { exactCommand } from "../policy";
+import type { ConnectionPolicy, Connection, ConnectResult, Credential, Grant, GrantCreated, Op, Rule, Session } from "../types";
+import { errMsg, remaining } from "../util";
 
 // How command completion is detected. The prompt hook is the normal case and
 // is not shown; the other two are worth a hint.
@@ -141,42 +142,47 @@ export function SessionView() {
         <Terminal sessionId={id} session={session} onSession={setSession} onOp={upsertOp} onNotice={onNotice} onTakeControl={take} pending={pending} />
         {panel && (
           <aside className="side">
-            {/* Requests waiting for the human come first, and only when there are any. */}
-            {pending.length > 0 && (
-              <div className="panel">
-                <div className="panel-head"><h2>待处理</h2><Badge tone="amber">{pending.length}</Badge></div>
-                <div className="panel-body">
-                  {pending.map((op) => <ApprovalCard key={op.id} op={op} onChanged={upsertOp} />)}
-                </div>
-              </div>
-            )}
+            {/* Grouped by who it concerns. "Agent 访问" holds everything about the
+                agent: requests waiting for you, what each grant may do, and the
+                rules its commands are judged by (whitelist, sensitive paths,
+                temporary approvals). Then the human's own controls, then the log. */}
             <div className="panel">
-              <div className="panel-head"><h2>共享授权</h2><button className="btn sm primary" onClick={createGrant} disabled={creating || !session || session.state === "terminated"}>{creating ? "创建中…" : "创建授权"}</button></div>
+              <div className="panel-head">
+                <h2>Agent 访问</h2>
+                <button className="btn sm primary" onClick={createGrant} disabled={creating || !session || session.state === "terminated"}>{creating ? "创建中…" : "创建授权"}</button>
+              </div>
               <div className="panel-body">
-                {humanHolds && activeGrants.length > 0 && !session?.sensitive && (
-                  <div className="share-hint">输入控制权在你这里，Agent 提交的命令会被拒绝。<button className="btn sm" onClick={release}>交还给 Agent</button></div>
+                {pending.length > 0 && (
+                  <section className="side-section">
+                    <div className="side-section-head"><h3>待审批</h3><Badge tone="amber">{pending.length}</Badge></div>
+                    {pending.map((op) => <ApprovalCard key={op.id} op={op} onChanged={upsertOp} />)}
+                  </section>
                 )}
-                {grants.length === 0 ? <div className="note">还没有把这个会话共享给 Agent。点击「创建授权」立即生成令牌；能力、审批和有效期可以随后在这里修改。</div>
-                  : (showEndedGrants ? grants : activeGrants).map((g) => (
-                    <GrantEditor key={g.id} grant={g} compact onChanged={() => { loadGrants(); loadSession(); }} onRevoke={revoke} onDelete={removeGrant} />
-                  ))}
-                {activeGrants.length === 0 && grants.length > 0 && !showEndedGrants && <div className="note">没有生效中的授权。</div>}
-                {grants.length > activeGrants.length && <button className="btn link sm" onClick={() => setShowEndedGrants(!showEndedGrants)}>{showEndedGrants ? "只看有效的" : `显示 ${grants.length - activeGrants.length} 条已失效的授权`}</button>}
+                <section className="side-section">
+                  <div className="side-section-head"><h3>授权与能力</h3>{activeGrants.length > 0 && <span className="note">{activeGrants.length} 个生效中</span>}</div>
+                  {humanHolds && activeGrants.length > 0 && !session?.sensitive && (
+                    <div className="share-hint">输入控制权在你这里，Agent 提交的命令会被拒绝。<button className="btn sm" onClick={release}>交还给 Agent</button></div>
+                  )}
+                  {grants.length === 0 ? <div className="note">还没有把这个会话共享给 Agent。点击「创建授权」立即生成令牌；能力、审批和有效期可以随后在这里修改。</div>
+                    : (showEndedGrants ? grants : activeGrants).map((g) => (
+                      <GrantEditor key={g.id} grant={g} compact onChanged={() => { loadGrants(); loadSession(); }} onRevoke={revoke} onDelete={removeGrant} />
+                    ))}
+                  {activeGrants.length === 0 && grants.length > 0 && !showEndedGrants && <div className="note">没有生效中的授权。</div>}
+                  {grants.length > activeGrants.length && <button className="btn link sm" onClick={() => setShowEndedGrants(!showEndedGrants)}>{showEndedGrants ? "只看有效的" : `显示 ${grants.length - activeGrants.length} 条已失效的授权`}</button>}
+                </section>
+                {session && (
+                  <section className="side-section">
+                    <div className="side-section-head"><h3>命令规则</h3><button className="btn sm" onClick={() => setPolicyOpen(true)}>编辑白名单</button></div>
+                    <SessionRules session={session} connId={policyConnId} version={policyVersion} />
+                  </section>
+                )}
               </div>
             </div>
             {session && session.state !== "terminated" && (
               <div className="panel">
-                <div className="panel-head"><h2>控制</h2></div>
+                <div className="panel-head"><h2>人工控制</h2></div>
                 <div className="panel-body">
                   <ControlPanel session={session} onSession={setSession} onReconnect={() => setReconnecting(true)} onTerminate={terminate} />
-                </div>
-              </div>
-            )}
-            {session && (
-              <div className="panel">
-                <div className="panel-head"><h2>命令策略</h2><button className="btn sm" onClick={() => setPolicyOpen(true)}>编辑</button></div>
-                <div className="panel-body">
-                  <SessionPolicySummary session={session} connId={policyConnId} version={policyVersion} />
                 </div>
               </div>
             )}
@@ -216,20 +222,44 @@ export function SessionView() {
   );
 }
 
-// SessionPolicySummary shows where the shell is and which whitelist applies
-// to commands submitted in it.
-function SessionPolicySummary({ session, connId, version }: { session: Session; connId: string; version: number }) {
+// SessionRules shows the rules the agent's commands meet in this session: the
+// directory the shell is in, the connection's whitelist and extra sensitive
+// paths, and the temporary approvals granted here (revocable in place).
+function SessionRules({ session, connId, version }: { session: Session; connId: string; version: number }) {
+  const toast = useToast();
   const [cp, setCp] = useState<ConnectionPolicy | null>(null);
+  const [rules, setRules] = useState<Rule[]>([]);
   const load = useCallback(() => { get<ConnectionPolicy>(policyPath(connId)).then(setCp).catch(() => {}); }, [connId]);
+  const loadRules = useCallback(() => {
+    get<Rule[]>("/api/policy/rules").then((xs) => setRules(xs.filter((r) => r.session_id === session.id && !(r.expires_at && new Date(r.expires_at).getTime() < Date.now())))).catch(() => {});
+  }, [session.id]);
   useEffect(() => { load(); }, [load, version]);
+  useEffect(() => { loadRules(); }, [loadRules]);
   useEvents(["policy"], (ev) => { if (!ev.id || ev.id === connId) load(); });
+  useEvents(["rule"], loadRules);
+  const revokeRule = async (r: Rule) => {
+    try { await del(`/api/policy/rules/${encodeURIComponent(r.id)}`); toast("已撤销临时放行"); loadRules(); } catch (e) { toast(errMsg(e), "err"); }
+  };
   const dirs = cp?.writable_dirs ?? [];
+  const sensitive = cp?.sensitive_paths ?? [];
   return (
-    <div className="policy-summary">
-      <div><span className="note">当前目录</span> <span className="mono">{session.cwd || "未知"}</span></div>
-      <div><span className="note">白名单目录</span> {dirs.length ? dirs.map((d) => <div key={d} className="mono">{d}</div>) : <span className="note">无（写、删都需要审批）</span>}</div>
-      {(cp?.sensitive_paths?.length ?? 0) > 0 && <div><span className="note">追加敏感路径</span> <span className="mono">{cp!.sensitive_paths.length} 条</span></div>}
-      <div className="note">{session.connection_id ? "这是连接「" + (session.connection_name ?? "") + "」的配置，同一连接的会话共用。" : "本地临时会话共用这一份配置。"}危险类别在 <Link to="/policy">命令策略</Link> 页设置。</div>
-    </div>
+    <>
+      <dl className="rule-kv">
+        <dt>当前目录</dt><dd>{session.cwd ? <span className="mono">{session.cwd}</span> : <span className="note">未知</span>}</dd>
+        <dt>白名单目录</dt><dd>{dirs.length ? dirs.map((d) => <div key={d} className="mono">{d}</div>) : <span className="note">无，写、删都需要审批</span>}</dd>
+        <dt>敏感路径</dt><dd>{sensitive.length ? <span title={sensitive.join("\n")}>内置识别 + 追加 {sensitive.length} 条</span> : <span className="note">只用内置识别</span>}</dd>
+        <dt>临时放行</dt>
+        <dd>
+          {rules.length === 0 && <span className="note">无</span>}
+          {rules.map((r) => (
+            <div key={r.id} className="temp-rule">
+              <div className="mono">{r.kind === "interact" ? "（交互模式申请）" : exactCommand(r.pattern)}</div>
+              <div className="note">{r.expires_at ? remaining(r.expires_at) : "长期"} · <button className="btn link sm" onClick={() => revokeRule(r)}>撤销</button></div>
+            </div>
+          ))}
+        </dd>
+      </dl>
+      <p className="note" style={{ margin: 0 }}>白名单和敏感路径{session.connection_id ? `属于连接「${session.connection_name ?? ""}」` : "由本地临时会话共用"}；临时放行只放行这个会话里同一 Agent 的相同命令。危险类别在 <Link to="/policy">命令策略</Link> 页设置。</p>
+    </>
   );
 }

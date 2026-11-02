@@ -19,3 +19,8 @@ export async function shot(page: Page, name: string) {
 export async function sideHeadings(page: Page): Promise<string[]> {
   return page.locator("aside.side .panel-head h2").allInnerTexts();
 }
+
+// agentSections lists the section titles inside the "Agent 访问" panel.
+export async function agentSections(page: Page): Promise<string[]> {
+  return page.locator("aside.side .panel").first().locator(".side-section-head h3").allInnerTexts();
+}
