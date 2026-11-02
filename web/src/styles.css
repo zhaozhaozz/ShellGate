@@ -276,6 +276,7 @@ td.pattern { max-width: 280px; overflow-wrap: anywhere; }
 .term-strip.human { background: var(--amber-soft); }
 .term-strip.agent { background: var(--teal-soft); }
 .term-strip.sensitive { background: var(--red); color: #fff; }
+.term-strip.ended { background: #eef1f6; color: var(--muted); }
 .term-strip.sensitive b { color: #fff; }
 .term-strip .right { margin-left: auto; }
 .term-strip .ok { color: var(--green); }

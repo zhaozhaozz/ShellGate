@@ -164,7 +164,7 @@ export function SessionView() {
                 {grants.length > activeGrants.length && <button className="btn link sm" onClick={() => setShowEndedGrants(!showEndedGrants)}>{showEndedGrants ? "只看有效的" : `显示 ${grants.length - activeGrants.length} 条已失效的授权`}</button>}
               </div>
             </div>
-            {session && (
+            {session && session.state !== "terminated" && (
               <div className="panel">
                 <div className="panel-head"><h2>控制</h2></div>
                 <div className="panel-body">

@@ -253,6 +253,15 @@ function StatusStrip({ s, connected }: { s: Session | null; connected: boolean }
     const t = setInterval(() => tick((x) => x + 1), 1000);
     return () => clearInterval(t);
   }, [counting]);
+  // Once the shell is gone, controller / mode / activity no longer mean anything.
+  if (s && s.state !== "running" && s.state !== "starting") {
+    return (
+      <div className="term-strip ended">
+        <span>会话状态：<b>{s.state === "terminated" ? "已终止" : "已断开"}</b></span>
+        <span>{s.state === "terminated" ? "下面是结束前的输出，不能再输入。" : "重新连接后才能继续输入。"}</span>
+      </div>
+    );
+  }
   const cls = !s ? "" : s.sensitive ? "sensitive" : s.controller === "agent" ? "agent" : "human";
   return (
     <div className={`term-strip ${cls}`}>
