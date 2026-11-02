@@ -23,10 +23,13 @@ Types are defined in `internal/model/model.go`; the JSON tags there are the wire
 - `GET /api/connections` → `Connection[]`
 - `POST /api/connections` body: `{name, kind, local?, ssh?, credential?: {password, private_key, passphrase}, save_credential: bool}` → `Connection`
 - `PUT /api/connections/{id}` same body (credential omitted = keep; `clear_credential: true` removes) → `Connection`
+  - Both bodies also take `proxy_password` (sets the proxy password; omitted = keep) and `clear_proxy_password: true`. A password written into `ssh.proxy` (`socks5://user:pass@host:port`) is moved into this sealed field; the stored URL never carries it. `Connection.has_proxy_password` tells whether one is saved. The duplicate endpoint copies the source's proxy password together with `copy_credential`.
 - `DELETE /api/connections/{id}`
 - `POST /api/connections/{id}/duplicate` body: the create body plus `copy_credential: bool` → `Connection` (201). Creates a new connection from the edited copy; with `copy_credential` and no new credential in the body, the source's saved credential is copied server-side. `ssh.alias` and `ssh.host_key` are never carried over, so a copy of a synced host is an ordinary editable connection.
 
-`SSHConfig` fields: `host, port, user, auth_method ("password"|"key"), host_key, identity_file, key_id, proxy_jump, alias`.
+`SSHConfig` fields: `host, port, user, auth_method ("password"|"key"), host_key, identity_file, key_id, proxy_jump, proxy, alias`.
+`proxy` is an HTTP CONNECT or SOCKS5 proxy for the first hop (the target, or the first `proxy_jump` host):
+`socks5://`, `socks5h://` (the proxy resolves the host name), `http://` or `https://`, with an optional user and a required port.
 `identity_file` is a private-key path on the ShellGate host, read at connect time (never returned); when set, no credential
 prompt is needed to open a session. `proxy_jump` is an ssh_config ProxyJump spec (`[user@]host[:port][,...]`) whose hosts are
 resolved through ssh_config at connect time. `alias` marks connections imported from ssh_config.

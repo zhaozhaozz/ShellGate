@@ -50,6 +50,7 @@ The web password is printed once on first start (or set `SHELLGATE_PASSWORD`; `s
 
 1. The **会话与连接** page lists every connection as an expandable item with its sessions underneath, plus a "本地 Shell" item for ad-hoc local shells. **打开会话** on a connection (or **新建本地会话**) starts a session. Host keys are confirmed on first contact and refused when they change; passwords, key passphrases and MFA codes are asked for in the browser.
    Hosts defined in the service user's `~/.ssh/config` (or `SHELLGATE_SSH_CONFIG`) appear as connections automatically: the server syncs the file at startup and within seconds of any edit (`Include`, `Host` patterns with `Host *` defaults, `HostName`/`User`/`Port`/`IdentityFile`/`ProxyJump` and `%h` tokens are honoured; hosts removed from the file disappear again). Synced connections reference the key file by path (read at connect time; encrypted keys ask for the passphrase in the browser) and can only have a credential attached in the UI, not be edited or deleted. `ProxyJump` hops are resolved through the same config; `ProxyCommand` hosts are skipped and listed under "未同步".
+   An SSH connection can go through an HTTP CONNECT or SOCKS5 proxy (**代理服务器**: `socks5://127.0.0.1:1080`, `socks5h://user@proxy:1080` to let the proxy resolve the host name, `http://proxy:8080`, `https://…`). The proxy carries the first hop — the target, or the first ProxyJump host; later hops are tunnelled through SSH. A proxy password is stored encrypted like other credentials and never returned.
    **密钥 (Keys)** manages SSH key pairs: generate a new ed25519/RSA pair (the public key is shown for `authorized_keys`), pick an existing private key from the ShellGate host through a file browser, or paste one. Private keys are stored encrypted and never returned; connections simply reference a key pair, and the connection dialog can generate or pick a key inline.
 2. Open the session. The terminal is yours until you press **交还给 Agent**.
 3. **共享授权 → 创建授权** creates a grant with one click and shows the token with CLI / MCP / SSH tabs to copy to the agent (the token is shown once). Its name, capabilities (`observe`, `exec`, `interact`, `assist`), "every command needs approval" and expiry are edited in the session sidebar at any time and apply to the agent's next request. The SSH snippet uses the shell's real user name; the ingress identifies the agent by the token, not the user name.
@@ -111,7 +112,8 @@ After the shell starts, ShellGate types one POSIX line that defines a hook print
 make test          # go vet + unit tests (term parser/ring, policy); needs ../shell_permission
 make server        # binaries only
 scripts/smoke.sh   # end-to-end: real bash session, CLI, SSH ingress, MCP, approvals, takeover, sensitive mode,
-                   # plus upstream SSH (throwaway sshd), ssh_config auto-sync and ProxyJump when sshd is installed
+                   # plus upstream SSH (throwaway sshd), proxies (scripts/testproxy.py), ssh_config auto-sync
+                   # and ProxyJump when sshd is installed
 scripts/dev.sh start|stop|log   # throwaway instance on :18090 / :18222 (all interfaces; BIND=127.0.0.1 to restrict), data in temp/dev, password devpass
 cd web && npm run dev            # UI on :5173 proxied to :8080 (or SHELLGATE_DEV_API)
 ```

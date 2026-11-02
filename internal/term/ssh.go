@@ -35,6 +35,7 @@ type SSHOptions struct {
 	Passphrase   string
 	IdentityFile string // PEM file on this host, read at dial time when PrivateKey is empty
 	Jumps        []JumpHost
+	Proxy        *Proxy // optional HTTP / SOCKS5 proxy for the first hop
 	Cols, Rows   int
 	KnownHosts   string // path to the known_hosts file managed by ShellGate
 	Interactor   Interactor
@@ -83,6 +84,18 @@ func DialSSH(ctx context.Context, o SSHOptions) (Backend, string, error) {
 	}
 	nd := net.Dialer{Timeout: o.Timeout}
 	dial := dialFunc(func(ctx context.Context, addr string) (net.Conn, error) { return nd.DialContext(ctx, "tcp", addr) })
+	if p := o.Proxy; p != nil {
+		// Only the first hop goes through the proxy; later hops are tunnelled
+		// through the SSH connection of the previous one.
+		dial = func(ctx context.Context, addr string) (net.Conn, error) {
+			o.logf("经代理 %s 连接 %s", p, addr)
+			c, err := p.DialContext(ctx, &nd, addr)
+			if err == nil {
+				o.logf("代理隧道已建立")
+			}
+			return c, err
+		}
+	}
 
 	var jumps []*ssh.Client
 	closeJumps := func() {
@@ -168,6 +181,9 @@ func DialSSH(ctx context.Context, o SSHOptions) (Backend, string, error) {
 	label := fmt.Sprintf("%s@%s", o.User, target.addr())
 	if len(o.Jumps) > 0 {
 		label += fmt.Sprintf(" via %s", o.Jumps[len(o.Jumps)-1].Host)
+	}
+	if o.Proxy != nil {
+		label += fmt.Sprintf(" (proxy %s)", o.Proxy.Addr)
 	}
 	b := &sshBackend{client: client, jumps: jumps, session: sess, stdin: stdin, stdout: stdout, label: label, done: make(chan struct{})}
 	go b.keepalive()

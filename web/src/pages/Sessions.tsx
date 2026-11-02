@@ -139,7 +139,7 @@ export function Sessions() {
                   <td>{c ? (c.kind === "ssh" ? <Badge tone="teal">SSH</Badge> : <Badge>本地</Badge>) : g.id === LOCAL_ID ? <Badge>本地</Badge> : "-"}</td>
                   <td className="mono">
                     {c ? (c.kind === "ssh" && c.ssh
-                      ? <>{`${c.ssh.user}@${c.ssh.host}:${c.ssh.port}`}{c.ssh.proxy_jump && <> <Badge tone="grey">跳板 {c.ssh.proxy_jump}</Badge></>}</>
+                      ? <>{`${c.ssh.user}@${c.ssh.host}:${c.ssh.port}`}{c.ssh.proxy_jump && <> <Badge tone="grey">跳板 {c.ssh.proxy_jump}</Badge></>}{c.ssh.proxy && <> <Badge tone="grey" title={c.ssh.proxy}>代理 {c.ssh.proxy}</Badge></>}</>
                       : `${c.local?.shell || "$SHELL"}${c.local?.dir ? `  (${c.local.dir})` : ""}`)
                       : g.id === LOCAL_ID ? "$SHELL @ localhost" : "-"}
                   </td>

@@ -25,6 +25,7 @@ export interface SSHConfig {
   identity_file?: string; // private-key path on the ShellGate host, read at connect time
   key_id?: string;        // a key pair managed by ShellGate (GET /api/keys)
   proxy_jump?: string;    // ssh_config ProxyJump spec, resolved through ssh_config at connect time
+  proxy?: string;         // socks5:// | socks5h:// | http:// | https:// [user@]host:port for the first hop; password stored sealed
   alias?: string;         // set when imported from ssh_config
 }
 
@@ -81,6 +82,7 @@ export interface Connection {
   local?: LocalConfig;
   ssh?: SSHConfig;
   has_credential: boolean;
+  has_proxy_password?: boolean;
   created_at: string;
   updated_at: string;
 }

@@ -29,6 +29,9 @@ export function ConnectionDialog({ conn, copyFrom, onClose, onSaved }: { conn: C
   const [identityFile, setIdentityFile] = useState(src?.ssh?.identity_file ?? "");
   const [keyId, setKeyId] = useState(src?.ssh?.key_id ?? "");
   const [proxyJump, setProxyJump] = useState(src?.ssh?.proxy_jump ?? "");
+  const [proxy, setProxy] = useState(src?.ssh?.proxy ?? "");
+  const [proxyPassword, setProxyPassword] = useState("");
+  const [clearProxyPassword, setClearProxyPassword] = useState(false);
   const [password, setPassword] = useState("");
   const [privateKey, setPrivateKey] = useState("");
   const [passphrase, setPassphrase] = useState("");
@@ -96,7 +99,9 @@ export function ConnectionDialog({ conn, copyFrom, onClose, onSaved }: { conn: C
         body.ssh = { host: host.trim(), port: Number(port) || 22, user: user.trim(), auth_method: auth,
           key_id: useKey && keySource === "saved" ? keyId || undefined : undefined,
           identity_file: useKey && keySource === "file" ? identityFile.trim() || undefined : synced ? conn?.ssh?.identity_file : undefined,
-          proxy_jump: proxyJump.trim() || undefined, alias: conn?.ssh?.alias || undefined };
+          proxy_jump: proxyJump.trim() || undefined, proxy: proxy.trim() || undefined, alias: conn?.ssh?.alias || undefined };
+        if (proxyPassword) body.proxy_password = proxyPassword;
+        if (clearProxyPassword) body.clear_proxy_password = true;
         const cred: Credential = {};
         if (auth === "password" && password) cred.password = password;
         if (useKey && privateKey) { cred.private_key = privateKey; if (passphrase) cred.passphrase = passphrase; }
@@ -227,6 +232,19 @@ export function ConnectionDialog({ conn, copyFrom, onClose, onSaved }: { conn: C
                 <label>跳板机（ProxyJump）</label>
                 <input type="text" value={proxyJump} onChange={(e) => setProxyJump(e.target.value)} placeholder="[user@]host[:port]，可用 ssh_config 中的别名" disabled={synced} />
               </div>
+              <div className="field">
+                <label>代理服务器</label>
+                <input type="text" className="mono" value={proxy} onChange={(e) => setProxy(e.target.value)} placeholder="socks5://127.0.0.1:1080、socks5h://user@proxy:1080、http://proxy:8080" disabled={synced} />
+                <span className="hint">通过 HTTP CONNECT 或 SOCKS5 代理连接{proxyJump.trim() ? "第一个跳板" : "目标主机"}；socks5h:// 由代理解析主机名。{synced ? "代理来自 ssh_config 的 ProxyCommand。" : "留空表示直连。"}</span>
+              </div>
+              {(proxy.trim() || conn?.has_proxy_password) && (
+                <div className="field">
+                  <label>代理密码{conn?.has_proxy_password ? "（留空保持已保存的密码）" : "（可选）"}</label>
+                  <input type="password" value={proxyPassword} onChange={(e) => setProxyPassword(e.target.value)} autoComplete="new-password" disabled={clearProxyPassword} />
+                  <span className="hint">代理地址里需要写上用户名；密码加密保存在服务内，不会通过 API 返回。</span>
+                  {conn?.has_proxy_password && <label className="inline" style={{ fontWeight: 600 }}><input type="checkbox" checked={clearProxyPassword} onChange={(e) => setClearProxyPassword(e.target.checked)} /> 删除已保存的代理密码</label>}
+                </div>
+              )}
               {(auth === "password" || keySource === "paste" || synced) && (
                 <div className="field">
                   <label className="inline" style={{ fontWeight: 600 }}><input type="checkbox" checked={save} onChange={(e) => setSave(e.target.checked)} /> 加密保存凭据在本服务内</label>

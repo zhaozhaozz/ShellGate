@@ -79,6 +79,23 @@ CREATE TABLE IF NOT EXISTS audit (
 CREATE INDEX IF NOT EXISTS audit_ts ON audit(ts);
 CREATE INDEX IF NOT EXISTS audit_session ON audit(session_id, ts);
 `)
+	if err != nil {
+		return err
+	}
+	return s.addColumn("connections", "proxy_credential", "BLOB")
+}
+
+// addColumn adds a column to an existing table unless it is already there
+// (SQLite has no ADD COLUMN IF NOT EXISTS).
+func (s *Store) addColumn(table, column, decl string) error {
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name=?`, table, column).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	_, err := s.db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + column + ` ` + decl)
 	return err
 }
 
@@ -299,7 +316,7 @@ type connConfig struct {
 }
 
 func (s *Store) ListConnections() ([]model.Connection, error) {
-	rows, err := s.db.Query(`SELECT id,name,kind,config,credential IS NOT NULL,created_at,updated_at FROM connections ORDER BY name`)
+	rows, err := s.db.Query(`SELECT id,name,kind,config,credential IS NOT NULL,proxy_credential IS NOT NULL,created_at,updated_at FROM connections ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -321,7 +338,7 @@ func scanConn(r scanner) (model.Connection, error) {
 	var c model.Connection
 	var cfg, created, updated string
 	var hasCred bool
-	if err := r.Scan(&c.ID, &c.Name, &c.Kind, &cfg, &hasCred, &created, &updated); err != nil {
+	if err := r.Scan(&c.ID, &c.Name, &c.Kind, &cfg, &hasCred, &c.HasProxyPassword, &created, &updated); err != nil {
 		return c, err
 	}
 	var cc connConfig
@@ -333,7 +350,7 @@ func scanConn(r scanner) (model.Connection, error) {
 }
 
 func (s *Store) GetConnection(id string) (model.Connection, error) {
-	row := s.db.QueryRow(`SELECT id,name,kind,config,credential IS NOT NULL,created_at,updated_at FROM connections WHERE id=?`, id)
+	row := s.db.QueryRow(`SELECT id,name,kind,config,credential IS NOT NULL,proxy_credential IS NOT NULL,created_at,updated_at FROM connections WHERE id=?`, id)
 	c, err := scanConn(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return c, ErrNotFound
@@ -371,6 +388,23 @@ func (s *Store) GetCredential(id string) ([]byte, error) {
 		return nil, ErrNotFound
 	}
 	return b, err
+}
+
+// GetProxyCredential returns the sealed proxy password of a connection.
+func (s *Store) GetProxyCredential(id string) ([]byte, error) {
+	var b []byte
+	err := s.db.QueryRow(`SELECT proxy_credential FROM connections WHERE id=?`, id).Scan(&b)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return b, err
+}
+
+// SetProxyCredential stores (or, with an empty value, clears) the sealed
+// proxy password of a connection.
+func (s *Store) SetProxyCredential(id string, sealed []byte) error {
+	_, err := s.db.Exec(`UPDATE connections SET proxy_credential=? WHERE id=?`, nilIfEmpty(sealed), id)
+	return err
 }
 
 // DeleteConnection removes a connection together with its command policy.
