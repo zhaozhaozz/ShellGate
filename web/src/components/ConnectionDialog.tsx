@@ -11,7 +11,7 @@ import { envToLines, errMsg, parseEnvLines } from "../util";
 // Where the private key for a connection comes from (SSH + key auth).
 type KeySource = "saved" | "file" | "paste";
 
-export function ConnectionDialog({ conn, copyFrom, onClose, onSaved }: { conn: Connection | null; copyFrom?: Connection; onClose: () => void; onSaved: () => void }) {
+export function ConnectionDialog({ conn, copyFrom, title: titleOverride, onClose, onSaved }: { conn: Connection | null; copyFrom?: Connection; title?: string; onClose: () => void; onSaved: (saved: Connection) => void }) {
   const toast = useToast();
   // Connections synced from ssh_config keep their target read-only here; the
   // dialog only manages the saved credential for them. A copy (copyFrom) is
@@ -29,7 +29,15 @@ export function ConnectionDialog({ conn, copyFrom, onClose, onSaved }: { conn: C
   const [auth, setAuth] = useState(src?.ssh?.auth_method ?? "password");
   const [identityFile, setIdentityFile] = useState(src?.ssh?.identity_file ?? "");
   const [keyId, setKeyId] = useState(src?.ssh?.key_id ?? "");
+  // Jump hosts are chosen among saved SSH connections. A ProxyJump spec is
+  // only kept when it comes from ssh_config (synced) or from an older
+  // version, until jumps are chosen here.
   const [proxyJump, setProxyJump] = useState(src?.ssh?.proxy_jump ?? "");
+  const [jumpIds, setJumpIds] = useState<string[]>(src?.ssh?.jump_ids ?? []);
+  const [conns, setConns] = useState<Connection[]>([]);
+  const [newJump, setNewJump] = useState(false);
+  const fileJump = synced && !!conn?.ssh?.proxy_jump;
+  const loadConns = () => get<Connection[]>("/api/connections").then(setConns).catch(() => {});
   const [proxyId, setProxyId] = useState(src?.ssh?.proxy_id ?? "");
   const [proxies, setProxies] = useState<Proxy[]>([]);
   const proxyFromConfig = synced && !!conn?.ssh?.proxy_from_config;
@@ -54,7 +62,10 @@ export function ConnectionDialog({ conn, copyFrom, onClose, onSaved }: { conn: C
   const [pendingImport, setPendingImport] = useState<KeyBrowseEntry | null>(null); // encrypted file awaiting its passphrase
   const [importPass, setImportPass] = useState("");
   const [keyBusy, setKeyBusy] = useState(false);
-  useEffect(() => { get<Proxy[]>("/api/proxies").then(setProxies).catch(() => {}); }, []);
+  useEffect(() => { get<Proxy[]>("/api/proxies").then(setProxies).catch(() => {}); loadConns(); }, []);
+  const jumpCandidates = conns.filter((c) => c.kind === "ssh" && c.ssh && c.id !== conn?.id);
+  const chosenJumps = jumpIds.filter(Boolean);
+  const firstHopIsJump = chosenJumps.length > 0 || !!proxyJump.trim();
   const defaultProxy = proxies.find((p) => p.is_default);
   useEffect(() => {
     get<KeyPair[]>("/api/keys").then((ks) => { setKeys(ks); setKeySource((cur) => cur ?? (ks.length > 0 ? "saved" : "paste")); })
@@ -102,7 +113,8 @@ export function ConnectionDialog({ conn, copyFrom, onClose, onSaved }: { conn: C
         body.ssh = { host: host.trim(), port: Number(port) || 22, user: user.trim(), auth_method: auth,
           key_id: useKey && keySource === "saved" ? keyId || undefined : undefined,
           identity_file: useKey && keySource === "file" ? identityFile.trim() || undefined : synced ? conn?.ssh?.identity_file : undefined,
-          proxy_jump: proxyJump.trim() || undefined, proxy_id: proxyId || undefined, alias: conn?.ssh?.alias || undefined };
+          proxy_jump: fileJump || chosenJumps.length === 0 ? proxyJump.trim() || undefined : undefined,
+          jump_ids: fileJump ? undefined : chosenJumps, proxy_id: proxyId || undefined, alias: conn?.ssh?.alias || undefined };
         const cred: Credential = {};
         if (auth === "password" && password) cred.password = password;
         if (useKey && privateKey) { cred.private_key = privateKey; if (passphrase) cred.passphrase = passphrase; }
@@ -116,7 +128,7 @@ export function ConnectionDialog({ conn, copyFrom, onClose, onSaved }: { conn: C
       else saved = await post<Connection>("/api/connections", body);
       const hasLists = policy.lists.writable_dirs.length > 0 || policy.lists.sensitive_paths.length > 0;
       if (saved?.id && (conn ? policy.dirty : hasLists)) await policy.save(saved.id);
-      onSaved();
+      onSaved(saved);
     } catch (x) { setErr(errMsg(x)); } finally { setBusy(false); }
   };
 
@@ -183,7 +195,7 @@ export function ConnectionDialog({ conn, copyFrom, onClose, onSaved }: { conn: C
     </>
   );
 
-  const title = copyFrom ? `复制连接：${copyFrom.name}` : !conn ? "新建连接" : synced ? `凭据：${conn.name}` : `编辑连接：${conn.name}`;
+  const title = titleOverride ?? (copyFrom ? `复制连接：${copyFrom.name}` : !conn ? "新建连接" : synced ? `凭据：${conn.name}` : `编辑连接：${conn.name}`);
   return (
     <>
       <Modal title={title} onClose={onClose} foot={<>
@@ -230,8 +242,39 @@ export function ConnectionDialog({ conn, copyFrom, onClose, onSaved }: { conn: C
                 ? <div className="field"><label>密码{conn?.has_credential ? "（留空保持已保存的凭据）" : ""}</label><input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" autoFocus={synced} /></div>
                 : keySection}
               <div className="field">
-                <label>跳板机（ProxyJump）</label>
-                <input type="text" value={proxyJump} onChange={(e) => setProxyJump(e.target.value)} placeholder="[user@]host[:port]，可用 ssh_config 中的别名" disabled={synced} />
+                <label>跳板机</label>
+                {fileJump ? (
+                  <><div className="mono">{proxyJump}</div><span className="hint">来自 ssh_config 的 ProxyJump，经 ssh_config 解析；在文件中修改。</span></>
+                ) : (
+                  <>
+                    {jumpIds.map((id, i) => (
+                      <div className="inline" key={i} style={{ marginBottom: 6 }}>
+                        <span className="note">第 {i + 1} 跳</span>
+                        <select value={id} style={{ flex: 1, width: "auto" }} onChange={(e) => setJumpIds((xs) => xs.map((x, k) => (k === i ? e.target.value : x)))}>
+                          <option value="">请选择一个 SSH 连接…</option>
+                          {jumpCandidates.filter((c) => c.id === id || !jumpIds.includes(c.id)).map((c) => (
+                            <option key={c.id} value={c.id}>{c.name} · {c.ssh!.user}@{c.ssh!.host}:{c.ssh!.port}</option>
+                          ))}
+                          {id && !jumpCandidates.some((c) => c.id === id) && <option value={id}>{id}（已不存在）</option>}
+                        </select>
+                        <button type="button" className="btn sm" onClick={() => setJumpIds((xs) => xs.filter((_, k) => k !== i))}>移除</button>
+                      </div>
+                    ))}
+                    <div className="inline">
+                      <button type="button" className="btn sm" onClick={() => setJumpIds((xs) => [...xs, ""])} disabled={jumpCandidates.length === 0}>{jumpIds.length ? "再加一跳" : "经跳板连接"}</button>
+                      <button type="button" className="btn sm" onClick={() => setNewJump(true)}>新增跳板连接…</button>
+                    </div>
+                    <span className="hint">
+                      从已保存的 SSH 连接中选择，按顺序依次经过；跳板用它自己保存的凭据、密钥对或私钥文件认证（它自己的跳板和代理设置不生效）。还没有合适的连接时点「新增跳板连接」，保存后会自动选上。
+                    </span>
+                    {proxyJump.trim() && (
+                      <div className="warn" style={{ marginTop: 6 }}>
+                        当前使用 ProxyJump 写法 <span className="mono">{proxyJump}</span>（经 ssh_config 解析）。{chosenJumps.length > 0 ? "保存后由上面选择的跳板连接替换。" : "选择跳板连接后会替换它。"}
+                        <button type="button" className="btn link sm" onClick={() => setProxyJump("")}>清除</button>
+                      </div>
+                    )}
+                  </>
+                )}
               </div>
               <div className="field">
                 <label>代理服务器</label>
@@ -242,7 +285,7 @@ export function ConnectionDialog({ conn, copyFrom, onClose, onSaved }: { conn: C
                   {proxyId && proxyId !== "direct" && !proxies.some((p) => p.id === proxyId) && <option value={proxyId}>{proxyId}（已删除）</option>}
                 </select>
                 <span className="hint">
-                  经 HTTP CONNECT 或 SOCKS5 代理连接{proxyJump.trim() ? "第一个跳板" : "目标主机"}。
+                  经 HTTP CONNECT 或 SOCKS5 代理连接{firstHopIsJump ? "第一个跳板" : "目标主机"}。
                   {proxyFromConfig ? "由 ssh_config 的 ProxyCommand 决定，不能在这里修改。" : <>代理服务器在 <Link to="/settings" onClick={onClose}>设置</Link> 页统一管理；选「默认」时跟随那里的默认代理。</>}
                 </span>
               </div>
@@ -266,6 +309,15 @@ export function ConnectionDialog({ conn, copyFrom, onClose, onSaved }: { conn: C
           {err && <div className="err">{err}</div>}
         </form>
       </Modal>
+      {newJump && (
+        <ConnectionDialog conn={null} title="新增跳板连接" onClose={() => setNewJump(false)}
+          onSaved={(c) => {
+            setNewJump(false);
+            loadConns();
+            // Fill the first empty hop, or add one.
+            setJumpIds((xs) => { const i = xs.indexOf(""); return i >= 0 ? xs.map((x, k) => (k === i ? c.id : x)) : [...xs, c.id]; });
+          }} />
+      )}
       {browsing && <KeyBrowserDialog title={browsing === "path" ? "选择私钥文件路径" : "从本机选择私钥并导入"} onPick={onBrowsePick} onClose={() => setBrowsing(null)} />}
     </>
   );

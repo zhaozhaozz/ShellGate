@@ -25,6 +25,7 @@ export interface SSHConfig {
   identity_file?: string; // private-key path on the ShellGate host, read at connect time
   key_id?: string;        // a key pair managed by ShellGate (GET /api/keys)
   proxy_jump?: string;    // ssh_config ProxyJump spec, resolved through ssh_config at connect time
+  jump_ids?: string[];    // jump hosts as saved SSH connections, first hop first
   proxy_id?: string;      // "" = follow the default proxy, "direct" = no proxy, else a Proxy id
   proxy_from_config?: boolean; // proxy set by the ssh_config ProxyCommand (read-only)
   alias?: string;         // set when imported from ssh_config

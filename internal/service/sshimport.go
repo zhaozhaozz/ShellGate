@@ -3,6 +3,7 @@ package service
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -132,9 +133,17 @@ func (s *Service) SyncSSHConfig() (SyncResult, error) {
 			sc.ProxyID = c.SSH.ProxyID
 		}
 		if found {
+			// Settings made in ShellGate survive refreshes: the managed key,
+			// and the jump connections unless the file now sets ProxyJump.
+			sc.KeyID = c.SSH.KeyID
+			if sc.ProxyJump == "" {
+				sc.JumpIDs = c.SSH.JumpIDs
+			}
+		}
+		if found {
 			o := c.SSH
 			if o.Host == sc.Host && o.Port == sc.Port && o.User == sc.User && o.IdentityFile == sc.IdentityFile && o.ProxyJump == sc.ProxyJump &&
-				o.ProxyID == sc.ProxyID && o.ProxyFromConfig == sc.ProxyFromConfig && o.AuthMethod == sc.AuthMethod && c.Name == h.Alias {
+				o.ProxyID == sc.ProxyID && o.ProxyFromConfig == sc.ProxyFromConfig && slices.Equal(o.JumpIDs, sc.JumpIDs) && o.AuthMethod == sc.AuthMethod && c.Name == h.Alias {
 				continue
 			}
 			sc.HostKey = o.HostKey

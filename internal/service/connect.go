@@ -168,6 +168,14 @@ func (in *ConnectionInput) validate() error {
 		}
 		in.SSH.KeyID = strings.TrimSpace(in.SSH.KeyID)
 		in.SSH.ProxyID = strings.TrimSpace(in.SSH.ProxyID)
+		in.SSH.ProxyJump = strings.TrimSpace(in.SSH.ProxyJump)
+		var jumps []string
+		for _, j := range in.SSH.JumpIDs {
+			if j = strings.TrimSpace(j); j != "" {
+				jumps = append(jumps, j)
+			}
+		}
+		in.SSH.JumpIDs = jumps
 		in.SSH.ProxyFromConfig = false // only the ssh_config sync sets it
 	default:
 		return errf(400, "invalid", "kind must be local or ssh")
@@ -209,6 +217,9 @@ func (s *Service) CreateConnection(in ConnectionInput) (model.Connection, error)
 	if err := s.checkKeyRef(in); err != nil {
 		return model.Connection{}, err
 	}
+	if err := s.checkJumps("", in.SSH); err != nil {
+		return model.Connection{}, err
+	}
 	now := time.Now()
 	c := model.Connection{ID: secret.RandomID("con_"), Name: in.Name, Kind: in.Kind, Local: in.Local, SSH: in.SSH, CreatedAt: now, UpdatedAt: now}
 	var cred []byte
@@ -238,6 +249,9 @@ func (s *Service) UpdateConnection(id string, in ConnectionInput) (model.Connect
 	if err := s.checkKeyRef(in); err != nil {
 		return c, err
 	}
+	if err := s.checkJumps(id, in.SSH); err != nil {
+		return c, err
+	}
 	if c.SSH != nil && c.SSH.Alias != "" {
 		// Synced from ssh_config: the target is owned by the config file;
 		// only the saved credential and the managed key choice can change.
@@ -250,6 +264,10 @@ func (s *Service) UpdateConnection(id string, in ConnectionInput) (model.Connect
 			// choice is ShellGate's own setting and can be changed.
 			if !c.SSH.ProxyFromConfig {
 				c.SSH.ProxyID = in.SSH.ProxyID
+			}
+			// Likewise jumps: chosen here unless the file sets ProxyJump.
+			if c.SSH.ProxyJump == "" {
+				c.SSH.JumpIDs = in.SSH.JumpIDs
 			}
 		}
 	} else {
@@ -289,6 +307,9 @@ func (s *Service) DuplicateConnection(srcID string, in ConnectionInput, copyCred
 	if err := s.checkKeyRef(in); err != nil {
 		return model.Connection{}, err
 	}
+	if err := s.checkJumps("", in.SSH); err != nil {
+		return model.Connection{}, err
+	}
 	if in.SSH != nil {
 		in.SSH.Alias = ""
 		in.SSH.HostKey = ""
@@ -323,6 +344,11 @@ func (s *Service) DeleteConnection(id string) error {
 	}
 	if c.SSH != nil && c.SSH.Alias != "" {
 		return errf(409, "invalid", "该连接由 ssh_config 自动同步；请在 ssh_config 中删除 Host %q", c.SSH.Alias)
+	}
+	if users, err := s.jumpUsers(id); err != nil {
+		return err
+	} else if len(users) > 0 {
+		return errf(409, "in_use", "连接「%s」是 %s 的跳板，请先修改这些连接", c.Name, strings.Join(users, "、"))
 	}
 	if err := s.store.DeleteConnection(id); err != nil {
 		return err
@@ -536,15 +562,23 @@ func (s *Service) startSSHAttempt(sess *session.Session, c model.Connection, pro
 		if opts.PrivateKey == "" && c.SSH.IdentityFile != "" {
 			opts.IdentityFile = c.SSH.IdentityFile
 		}
-		jumps, err := s.resolveJumps(c.SSH.ProxyJump, *c.SSH, fallbackKey)
-		if err == nil {
-			opts.Jumps = jumps
+		var jumps []term.JumpHost
+		var err error
+		if len(c.SSH.JumpIDs) > 0 {
+			var names []string
+			if jumps, names, err = s.jumpsFromConnections(c.SSH.JumpIDs); err == nil {
+				a.logf("跳板：%s", strings.Join(names, " → "))
+			} else {
+				a.logf("跳板不可用：%v", err)
+			}
+		} else if jumps, err = s.resolveJumps(c.SSH.ProxyJump, *c.SSH, fallbackKey); err == nil {
 			if len(jumps) > 0 {
 				a.logf("ProxyJump %q 解析为 %d 跳", c.SSH.ProxyJump, len(jumps))
 			}
 		} else {
 			a.logf("ProxyJump 解析失败：%v", err)
 		}
+		opts.Jumps = jumps
 		if err == nil {
 			var via string
 			if opts.Proxy, via, err = s.proxyFor(c); err != nil {

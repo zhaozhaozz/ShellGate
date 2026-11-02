@@ -26,7 +26,11 @@ Types are defined in `internal/model/model.go`; the JSON tags there are the wire
 - `DELETE /api/connections/{id}`
 - `POST /api/connections/{id}/duplicate` body: the create body plus `copy_credential: bool` → `Connection` (201). Creates a new connection from the edited copy; with `copy_credential` and no new credential in the body, the source's saved credential is copied server-side. `ssh.alias` and `ssh.host_key` are never carried over, so a copy of a synced host is an ordinary editable connection.
 
-`SSHConfig` fields: `host, port, user, auth_method ("password"|"key"), host_key, identity_file, key_id, proxy_jump, proxy_id, proxy_from_config, alias`.
+`SSHConfig` fields: `host, port, user, auth_method ("password"|"key"), host_key, identity_file, key_id, proxy_jump, jump_ids, proxy_id, proxy_from_config, alias`.
+`jump_ids` is the jump-host chain as saved SSH connections, first hop first: each hop authenticates with that connection's saved
+credential, managed key or key file (its own jumps and proxy are not used). It cannot include the connection itself and cannot be
+combined with `proxy_jump` (400); a connection used as a jump cannot be deleted (`409 in_use`). Synced hosts keep the file's
+`proxy_jump`; when the file sets none, `jump_ids` can be chosen and survives refreshes.
 `proxy_id` picks the proxy for the first hop (the target, or the first `proxy_jump` host): empty = the default proxy (direct when
 there is none), `"direct"` = no proxy, otherwise a proxy id (400 when it does not exist). `proxy_from_config` is set by the
 ssh_config sync when the proxy comes from the host's `ProxyCommand`; such a choice cannot be changed through the API.

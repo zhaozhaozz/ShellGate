@@ -123,6 +123,11 @@ type SSHConfig struct {
 	IdentityFile string `json:"identity_file,omitempty"` // private key path on the ShellGate host, read at connect time (never returned decrypted)
 	KeyID        string `json:"key_id,omitempty"`        // managed key pair (see KeyPair); takes precedence over IdentityFile
 	ProxyJump    string `json:"proxy_jump,omitempty"`    // ssh_config ProxyJump: [user@]host[:port][,...]; hosts are resolved through ssh_config
+	// JumpIDs is the jump-host chain as saved connections, first hop first.
+	// Each hop authenticates with that connection's saved credential, managed
+	// key or key file; its own jumps and proxy are not used. Mutually
+	// exclusive with ProxyJump (which ssh_config-synced hosts may carry).
+	JumpIDs []string `json:"jump_ids,omitempty"`
 	// ProxyID picks the global proxy (see Proxy) for the first hop (the
 	// target, or the first ProxyJump host): empty follows the default proxy,
 	// ProxyDirect connects without one, anything else is a proxy id.

@@ -16,12 +16,13 @@ import (
 	"golang.org/x/crypto/ssh/knownhosts"
 )
 
-// JumpHost is one ProxyJump hop. Hops authenticate with a key file (or an
-// inline key) and go through the same host-key confirmation as the target.
+// JumpHost is one jump hop. Hops authenticate with a key file, an inline key
+// or a password and go through the same host-key confirmation as the target.
 type JumpHost struct {
 	Host         string
 	Port         int
 	User         string
+	Password     string
 	IdentityFile string
 	PrivateKey   string
 	Passphrase   string
@@ -105,7 +106,7 @@ func DialSSH(ctx context.Context, o SSHOptions) (Backend, string, error) {
 	}
 	started := time.Now()
 	for i, j := range o.Jumps {
-		ep := endpoint{host: j.Host, port: j.Port, user: j.User, privateKey: j.PrivateKey, passphrase: j.Passphrase, identityFile: j.IdentityFile}
+		ep := endpoint{host: j.Host, port: j.Port, user: j.User, password: j.Password, privateKey: j.PrivateKey, passphrase: j.Passphrase, identityFile: j.IdentityFile}
 		if ep.port == 0 {
 			ep.port = 22
 		}

@@ -220,6 +220,15 @@ if command -v sshd >/dev/null || [ -x /usr/sbin/sshd ]; then
   check "proxy URL is validated" "$(human -d '{"name":"x","url":"socks4://h:1080"}' -o /dev/null -w '%{http_code}' "$B/api/proxies")" 400
   check "unknown proxy id rejected" "$(human -d '{"name":"x","kind":"ssh","ssh":{"host":"h","user":"u","proxy_id":"prx_nope"}}' -o /dev/null -w '%{http_code}' "$B/api/connections")" 400
 
+  # jump hosts chosen among saved connections: the hop uses its own saved key
+  JX=$(human -d "{\"name\":\"via-jump\",\"kind\":\"ssh\",\"ssh\":{\"host\":\"127.0.0.1\",\"port\":$UPPORT,\"user\":\"${USER:-test}\",\"auth_method\":\"key\",\"jump_ids\":[\"$CID\"]},\"credential\":{\"private_key\":$KEYJSON},\"save_credential\":true}" "$B/api/connections")
+  check "jump stored as a connection id" "$(echo "$JX" | jq "d['ssh']['jump_ids']")" "['$CID']"
+  RJX=$(human -d '{"name":"up-via-jump"}' "$B/api/connections/$(echo "$JX" | jq "d['id']")/sessions")
+  check "session opens through a jump connection" "$(echo "$RJX" | jq "((d.get('session') or {}).get('state'), 'via' in (d.get('session') or {}).get('target',''))")" "('running', True)"
+  check "connection used as a jump cannot be deleted" "$(curl -s -b "$CJ" -X DELETE -o /dev/null -w '%{http_code}' "$B/api/connections/$CID")" 409
+  check "jump cannot be the connection itself" "$(human -X PUT -d "{\"name\":\"via-jump\",\"kind\":\"ssh\",\"ssh\":{\"host\":\"127.0.0.1\",\"port\":$UPPORT,\"user\":\"x\",\"jump_ids\":[\"$(echo "$JX" | jq "d['id']")\"]}}" -o /dev/null -w '%{http_code}' "$B/api/connections/$(echo "$JX" | jq "d['id']")")" 400
+  check "jump ids and ProxyJump are exclusive" "$(human -d "{\"name\":\"x\",\"kind\":\"ssh\",\"ssh\":{\"host\":\"h\",\"user\":\"u\",\"proxy_jump\":\"b\",\"jump_ids\":[\"$CID\"]}}" -o /dev/null -w '%{http_code}' "$B/api/connections")" 400
+
   # copy a connection: the saved credential is copied server-side, alias/host key are not
   DUP=$(human -d "{\"name\":\"upstream-copy\",\"kind\":\"ssh\",\"ssh\":{\"host\":\"127.0.0.1\",\"port\":$UPPORT,\"user\":\"${USER:-test}\",\"auth_method\":\"key\"},\"copy_credential\":true}" "$B/api/connections/$CID/duplicate")
   check "copy keeps credential, no alias" "$(echo "$DUP" | jq "(d['name'], d['has_credential'], (d.get('ssh') or {}).get('alias',''), (d.get('ssh') or {}).get('host_key',''))")" "('upstream-copy', True, '', '')"
