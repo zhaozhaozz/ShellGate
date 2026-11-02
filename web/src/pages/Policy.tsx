@@ -163,7 +163,7 @@ function CategoryRow({ c, busy, readOnly, onSet }: { c: PolicyView["categories"]
   return (
     <tr className={c.defined ? "" : "dim"}>
       <td><b>{c.label}</b><div className="note">{c.hint}</div></td>
-      <td className="pick">
+      <td className="pick-cell">
         {c.defined
           ? <ActionPicker name={c.action} value={c.effect} disabled={busy || readOnly} onChange={(a) => onSet(c.action, a)} />
           : <span className="note">规则文件中未定义</span>}
