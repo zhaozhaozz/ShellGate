@@ -4,14 +4,15 @@ import { get, post } from "../api";
 import { useEvents } from "../events";
 import type { Op } from "../types";
 
+// [path, Chinese label (primary), English name (secondary)]
 const NAV = [
-  ["/sessions", "Sessions", "会话"],
-  ["/keys", "Keys", "密钥"],
-  ["/approvals", "Approvals", "待审批"],
-  ["/grants", "Grants", "授权"],
-  ["/policy", "Policy", "策略"],
-  ["/audit", "Audit", "审计"],
-  ["/settings", "Settings", "设置"],
+  ["/sessions", "会话", "Sessions"],
+  ["/keys", "密钥", "Keys"],
+  ["/approvals", "待审批", "Approvals"],
+  ["/grants", "授权", "Grants"],
+  ["/policy", "策略", "Policy"],
+  ["/audit", "审计", "Audit"],
+  ["/settings", "设置", "Settings"],
 ] as const;
 
 export function Logo({ size = 26 }: { size?: number }) {
@@ -34,9 +35,9 @@ export function Layout({ version, onLogout }: { version: string; onLogout: () =>
       <aside className="sidebar">
         <div className="brand"><Logo /><span>ShellGate<small>Shared shell sessions for humans and agents</small></span></div>
         <nav className="nav">
-          {NAV.map(([to, label, k]) => (
+          {NAV.map(([to, zh, en]) => (
             <NavLink key={to} to={to}>
-              <span className="k">{k}</span>{label}
+              <span className="zh">{zh}</span><span className="en">{en}</span>
               {to === "/approvals" && pending > 0 && <span className="nav-badge">{pending}</span>}
             </NavLink>
           ))}

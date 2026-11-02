@@ -49,10 +49,13 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .brand svg { flex: none; }
 .brand small { display: block; font-weight: 400; font-size: 11px; color: #8e9bb8; letter-spacing: 0; }
 .nav { display: flex; flex-direction: column; padding: 8px 0; }
-.nav a { display: flex; align-items: center; gap: 10px; padding: 9px 20px; color: #c9d2e6; border-left: 3px solid transparent; }
+.nav a { display: flex; align-items: baseline; gap: 8px; padding: 9px 20px; color: #c9d2e6; border-left: 3px solid transparent; }
 .nav a:hover { background: rgba(255,255,255,0.05); text-decoration: none; color: #fff; }
 .nav a.active { color: #fff; border-left-color: var(--amber); background: rgba(255,255,255,0.07); }
-.nav a .k { min-width: 26px; text-align: center; opacity: 0.8; font-family: var(--mono); font-size: 12px; white-space: nowrap; }
+/* Chinese label leads; the English name is a quiet secondary hint. */
+.nav a .zh { font-size: 14px; font-weight: 500; white-space: nowrap; }
+.nav a .en { font-size: 11.5px; color: #8e9bb8; letter-spacing: 0.02em; white-space: nowrap; }
+.nav a:hover .en, .nav a.active .en { color: #aeb9d3; }
 .sidebar-foot { margin-top: auto; padding: 14px 20px; font-size: 12px; color: #8e9bb8; border-top: 1px solid rgba(255,255,255,0.08); }
 .sidebar-foot button { background: none; border: 0; color: #c9d2e6; padding: 0; cursor: pointer; }
 .main { padding: 26px 32px 60px; min-width: 0; }
@@ -62,6 +65,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
   .nav { flex-direction: row; flex-wrap: wrap; }
   .nav a { border-left: 0; border-bottom: 3px solid transparent; padding: 8px 12px; }
   .nav a.active { border-bottom-color: var(--amber); }
+  .nav a .en { display: none; }
   .sidebar-foot { display: none; }
   .main { padding: 18px 16px 40px; }
 }
