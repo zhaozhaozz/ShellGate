@@ -134,7 +134,7 @@ function SimpleSettings({ view, readOnly, onView }: { view: PolicyView; readOnly
   return (
     <>
       <div className="panel section">
-        <div className="panel-head"><h2>危险操作</h2><span className="note">一条命令里的每个操作、每个路径单独判定；命中多类时取最严格的结果。</span></div>
+        <div className="panel-head"><h2>危险操作</h2><span className="note">一条命令里的每个操作、每个路径单独判定，命中多类时取最严格的结果。设为「允许」的类别放行它覆盖的操作，同一操作上其他类别照常判定；提权、远程或容器内执行设为允许后，只放行 sudo / ssh / docker exec 这层，里面的命令照常判定。</span></div>
         <div className="tbl-wrap">
           <table className="policy-table">
             <tbody>

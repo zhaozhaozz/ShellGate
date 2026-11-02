@@ -102,6 +102,9 @@ ask_broad_read"
 human -d '{}' "$B/api/ops/$(pending)/cancel" >/dev/null
 check "policy test explains the decision" "$(human -d "{\"command\":\"rm build/x\",\"cwd\":\"$WORK\"}" "$B/api/policy/test" | jq "(d['decision']['action'], d['result']['rule_id'])")" "('allow', 'allow-writable-dir-mutation')"
 check "policy test shows sudo category" "$(human -d '{"command":"sudo ls"}' "$B/api/policy/test" | jq "d['decision']['category']")" ask_privilege
+human -X PUT -d '{"categories":{"ask_privilege":"allow"}}' "$B/api/policy/categories" >/dev/null
+check "allowing privilege allows sudo itself, not the inner write" "$(human -d '{"command":"sudo ls"}' "$B/api/policy/test" | jq "d['decision']['action']") $(human -d '{"command":"sudo rm /etc/x"}' "$B/api/policy/test" | jq "d['decision']['category']")" "allow ask_write_outside_writable"
+human -X PUT -d '{"categories":{"ask_privilege":"ask"}}' "$B/api/policy/categories" >/dev/null
 human -X PUT -d '{"categories":{"default":"deny"}}' "$B/api/policy/categories" >/dev/null
 check "default rule change applies at once" "$($S exec 'make -v' >/dev/null 2>&1; echo $?)" 126
 human -X PUT -d '{"categories":{"default":"allow"}}' "$B/api/policy/categories" >/dev/null

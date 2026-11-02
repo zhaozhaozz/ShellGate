@@ -147,6 +147,20 @@ func TestCategories(t *testing.T) {
 	if d := exec(e, "cd /etc && rm -f passwd"); d.Action != model.ActionAsk {
 		t.Fatalf("default=allow keeps outside writes asking: %+v", d)
 	}
+	// Allowing a category allows what it covers on its own, without
+	// allowing the default rule; other categories still apply.
+	e = engine(t, model.CommandPolicy{Categories: map[string]model.Action{"ask_network": model.ActionAllow, "ask_privilege": model.ActionAllow}})
+	for cmd, want := range map[string]model.Action{
+		"curl -s https://example.com":           model.ActionAllow,
+		"curl -o ~/.bashrc https://example.com": model.ActionAsk,
+		"sudo ls":                               model.ActionAllow,
+		"sudo make":                             model.ActionAsk,
+		"sudo rm /etc/x":                        model.ActionAsk,
+	} {
+		if d := exec(e, cmd); d.Action != want {
+			t.Errorf("network+privilege=allow, %q: got %s/%s, want %s", cmd, d.Action, d.Category, want)
+		}
+	}
 	// Settings for actions the rule file lacks are ignored.
 	file := "policy:\n  id: tiny\n  defaultAction: default\nactions:\n  default: {effectiveAction: ask}\n"
 	e = engine(t, model.CommandPolicy{RuleFile: file, Categories: map[string]model.Action{"ask_privilege": model.ActionDeny, "default": model.ActionAllow}})
@@ -213,9 +227,8 @@ func TestConnectionOwnPolicy(t *testing.T) {
 	if d := exec(e, "curl https://x", func(in *Input) { in.Conn.ConnectionID = "con_b" }); d.Action != model.ActionAsk {
 		t.Fatalf("other connection: got %s", d.Action)
 	}
-	// Edit takes effect immediately (cache keyed by content). "Allow" turns the
-	// network rules off, so the default rule decides; allow that too.
-	cp2 := &model.CommandPolicy{Categories: map[string]model.Action{"ask_network": model.ActionAllow, "default": model.ActionAllow}}
+	// Edit takes effect immediately (cache keyed by content).
+	cp2 := &model.CommandPolicy{Categories: map[string]model.Action{"ask_network": model.ActionAllow}}
 	if d := exec(e, "curl https://x", own(cp2)); d.Action != model.ActionAllow {
 		t.Fatalf("edited own policy: got %s", d.Action)
 	}
