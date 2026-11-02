@@ -40,7 +40,7 @@ var Categories = []Category{
 	{"deny_destructive", "破坏性操作", "rm -rf 系统路径、git push -f、git clean -fdx、mkfs、写块设备"},
 	{"ask_sensitive_read", "读取敏感文件", ".env、私钥、凭证"},
 	{"ask_broad_read", "范围不确定的读取", "grep -r / rg 递归搜索、cat * 这类可能读到敏感文件的通配符（白名单目录内）"},
-	{"deny_secret_exfiltration", "敏感文件外传", "读敏感文件并发往网络"},
+	{"deny_secret_exfiltration", "敏感文件外传", "读取敏感文件并发往网络，且看得出数据路径：curl -d @.env、cat .env | curl -d @-、$(cat .env)"},
 	{"ask_network", "网络访问", "curl / wget / git fetch / git push"},
 	{"ask_remote", "远程或容器内执行", "ssh、docker exec / run、kubectl exec"},
 	{"ask_package_manager", "包管理", "apt / pip / npm install…"},
