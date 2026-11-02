@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -596,6 +597,15 @@ func (s *Service) UpdateConnectionPolicy(id string, in ConnectionPolicyInput) (m
 	return s.store.GetConnectionPolicy(id)
 }
 
+// isLocalPolicy reports whether a connection policy belongs to local shells.
+func (s *Service) isLocalPolicy(id string) bool {
+	if id == model.AdhocPolicyID {
+		return true
+	}
+	c, err := s.GetConnection(id)
+	return err == nil && c.Kind == model.KindLocal
+}
+
 func (s *Service) checkPolicyConnection(id string) error {
 	if id == model.AdhocPolicyID {
 		return nil
@@ -674,6 +684,10 @@ func (s *Service) TestPolicy(t PolicyTest) (PolicyTestResult, error) {
 	}
 	if t.Home == "" {
 		t.Home = conn.Home
+	}
+	if t.Home == "" && s.isLocalPolicy(id) {
+		// Local shells run as the service user until one reports its HOME.
+		t.Home, _ = os.UserHomeDir()
 	}
 	in := policy.Input{Kind: t.Kind, Command: t.Command, AgentName: t.Agent, Cwd: t.Cwd, Home: t.Home, Conn: conn}
 	dec, res := s.policy.Explain(in)
