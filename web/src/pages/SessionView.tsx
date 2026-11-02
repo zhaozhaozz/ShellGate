@@ -7,6 +7,7 @@ import { ConnectFlow, credentialNeeded } from "../components/ConnectFlow";
 import { useConfirm } from "../components/Confirm";
 import { ConnectionPolicyDialog, policyPath } from "../components/ConnectionPolicyEditor";
 import { ControlPanel } from "../components/ControlPanel";
+import { ModeControl } from "../components/ModeControl";
 import { GrantEditor } from "../components/GrantEditor";
 import { Modal } from "../components/Modal";
 import { Ticket } from "../components/Ticket";
@@ -172,8 +173,8 @@ export function SessionView() {
                 </section>
                 {session && (
                   <section className="side-section">
-                    <div className="side-section-head"><h3>命令规则</h3><button className="btn sm" onClick={() => setPolicyOpen(true)}>编辑白名单</button></div>
-                    <SessionRules session={session} connId={policyConnId} version={policyVersion} />
+                    <div className="side-section-head"><h3>命令审核</h3><button className="btn sm" onClick={() => setPolicyOpen(true)}>编辑白名单</button></div>
+                    <SessionRules session={session} onSession={setSession} canInteract={activeGrants.some((g) => g.capabilities.includes("interact"))} connId={policyConnId} version={policyVersion} />
                   </section>
                 )}
               </div>
@@ -222,10 +223,11 @@ export function SessionView() {
   );
 }
 
-// SessionRules shows the rules the agent's commands meet in this session: the
-// directory the shell is in, the connection's whitelist and extra sensitive
-// paths, and the temporary approvals granted here (revocable in place).
-function SessionRules({ session, connId, version }: { session: Session; connId: string; version: number }) {
+// SessionRules shows how the agent's commands are reviewed in this session: the
+// review mode (command / interactive window), the directory the shell is in,
+// the connection's whitelist and extra sensitive paths, and the temporary
+// approvals granted here (revocable in place).
+function SessionRules({ session, onSession, canInteract, connId, version }: { session: Session; onSession: (s: Session) => void; canInteract: boolean; connId: string; version: number }) {
   const toast = useToast();
   const [cp, setCp] = useState<ConnectionPolicy | null>(null);
   const [rules, setRules] = useState<Rule[]>([]);
@@ -245,6 +247,7 @@ function SessionRules({ session, connId, version }: { session: Session; connId: 
   return (
     <>
       <dl className="rule-kv">
+        {session.state !== "terminated" && <><dt>审核方式</dt><dd><ModeControl session={session} onSession={onSession} canInteract={canInteract} /></dd></>}
         <dt>当前目录</dt><dd>{session.cwd ? <span className="mono">{session.cwd}</span> : <span className="note">未知</span>}</dd>
         <dt>白名单目录</dt><dd>{dirs.length ? dirs.map((d) => <div key={d} className="mono">{d}</div>) : <span className="note">无，写、删都需要审批</span>}</dd>
         <dt>敏感路径</dt><dd>{sensitive.length ? <span title={sensitive.join("\n")}>内置识别 + 追加 {sensitive.length} 条</span> : <span className="note">只用内置识别</span>}</dd>

@@ -274,6 +274,11 @@ td.pattern { max-width: 280px; overflow-wrap: anywhere; }
 .rule-kv { display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 6px 10px; margin: 0 0 10px; font-size: 12.5px; }
 .rule-kv dt { color: var(--muted); }
 .rule-kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.mode-ctl { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.mode-ctl.interactive b { color: var(--teal-2); }
+.mode-ctl .note { line-height: 1.5; }
+.mode-ctl .inline { gap: 6px; }
+.mode-ctl select { width: auto; padding: 3px 6px; font-size: 12px; }
 .temp-rule .mono { word-break: break-all; }
 .temp-rule + .temp-rule { margin-top: 6px; }
 @media (max-width: 1100px) {

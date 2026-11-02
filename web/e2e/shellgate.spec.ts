@@ -35,7 +35,9 @@ test("session: agent access grouped in one panel, approvals and temporary rules,
   const id = await openLocalSession(page, "e2e-shell");
   // Side panel grouped by who it concerns; everything about the agent in the first panel.
   expect(await sideHeadings(page)).toEqual(["Agent 访问", "人工控制", "操作记录"]);
-  expect(await agentSections(page)).toEqual(["授权与能力", "命令规则"]);
+  expect(await agentSections(page)).toEqual(["授权与能力", "命令审核"]);
+  // The human panel only holds the human's own controls; the review mode is agent access.
+  await expect(page.locator(".control h3")).toHaveText(["输入控制权", "敏感输入", "停止"]);
   await expect(page.locator(".control .ctl-badge")).toHaveCount(0);
   await expect(page.locator(".term-strip")).toContainText("控制权：人类");
 
@@ -57,19 +59,34 @@ test("session: agent access grouped in one panel, approvals and temporary rules,
   });
   expect(r.ok(), `exec: ${r.status()} ${await r.text()}`).toBeTruthy();
   expect((await r.json()).state).toBe("pending_approval");
-  await expect.poll(() => agentSections(page)).toEqual(["待审批", "授权与能力", "命令规则"]);
+  await expect.poll(() => agentSections(page)).toEqual(["待审批", "授权与能力", "命令审核"]);
   await expect(page.locator(".ia-bar")).toBeVisible();
   // Long values (the directory) wrap inside the card instead of overflowing it.
   expect(await page.locator("aside.side .approval").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   await shot(page, "session-pending");
-  // Approving with a temporary rule: the rule shows up under 命令规则 and can be revoked there.
+  // Approving with a temporary rule: the rule shows up under 命令审核 and can be revoked there.
   await page.locator("aside.side .approval").getByRole("button", { name: "批准并临时放行" }).click();
-  await expect.poll(() => agentSections(page)).toEqual(["授权与能力", "命令规则"]);
+  await expect.poll(() => agentSections(page)).toEqual(["授权与能力", "命令审核"]);
   const rule = page.locator(".temp-rule", { hasText: "curl -sS --max-time 1" });
   await expect(rule).toBeVisible();
   await shot(page, "session-rules");
   await rule.getByRole("button", { name: "撤销" }).click();
   await expect(rule).toHaveCount(0);
+
+  // Interactive mode needs a grant with the 交互模式 capability; then it opens and closes here.
+  const open = page.getByRole("button", { name: "开放交互模式" });
+  await expect(open).toBeDisabled();
+  // The capability checkbox follows the saved grant, so it turns on once the PATCH returns.
+  const cap = page.locator(".grant-edit").getByLabel("交互模式");
+  await cap.click();
+  await expect(cap).toBeChecked();
+  await expect(open).toBeEnabled();
+  await open.click();
+  await expect(page.locator(".term-strip")).toContainText("交互模式（按键直通）");
+  await expect(page.locator(".mode-ctl.interactive")).toContainText("剩余");
+  await shot(page, "session-interactive");
+  await page.getByRole("button", { name: "结束交互模式" }).click();
+  await expect(page.locator(".term-strip")).toContainText("命令模式（逐条审核）");
 
   // Terminate: the in-app confirm dialog names the action; cancelling keeps the session.
   await page.locator(".control").getByRole("button", { name: "终止会话" }).click();

@@ -3,19 +3,17 @@ import { post } from "../api";
 import type { Session } from "../types";
 import { errMsg } from "../util";
 import { useToast } from "./Toast";
-import { MODE_HELP } from "./Bits";
-
-const INTERACT_MINUTES = [["5", "5 分钟"], ["15", "15 分钟"], ["60", "1 小时"]] as const;
 
 // ControlPanel holds the human-side controls. Three stop-like actions are kept
 // visibly separate on purpose: pausing the agent (take control), interrupting
 // the foreground program (Ctrl-C) and terminating the whole session. The live
 // state itself (controller, mode, sensitive, busy) is shown once, in the
 // status strip above the terminal, so this panel only holds the actions.
+// How agents are reviewed (command / interactive mode) is agent access, not
+// human control: see ModeControl in the agent panel.
 export function ControlPanel({ session, onSession, onReconnect, onTerminate }: { session: Session; onSession: (s: Session) => void; onReconnect: () => void; onTerminate: () => void }) {
   const toast = useToast();
   const [busy, setBusy] = useState(false);
-  const [mins, setMins] = useState("15");
 
   const call = async (path: string, body?: unknown, okMsg?: string) => {
     setBusy(true);
@@ -44,21 +42,6 @@ export function ControlPanel({ session, onSession, onReconnect, onTerminate }: {
           ? <button className="btn" disabled={busy} onClick={() => call("sensitive", { on: false }, "已结束敏感模式")}>结束敏感模式</button>
           : <button className="btn danger" disabled={busy || !running} onClick={() => call("sensitive", { on: true }, "已进入敏感模式")}>进入敏感模式</button>}
         <span className="hint">敏感模式下输入输出不进入 Agent 输出流、日志和历史回放；只保护本服务的转发与记录，不保证目标程序不记录。</span>
-      </div>
-
-      <div className="control-group">
-        <h3>操作模式</h3>
-        {session.mode === "interactive"
-          ? <button className="btn" disabled={busy} onClick={() => call("mode", { mode: "command" }, "已回到命令模式")}>结束交互模式</button>
-          : (
-            <span className="inline">
-              <button className="btn" disabled={busy || !running} onClick={() => call("mode", { mode: "interactive", duration: Number(mins) * 60 }, "已让 Agent 进入交互模式")}>允许进入交互模式</button>
-              <select value={mins} onChange={(e) => setMins(e.target.value)} disabled={busy}>
-                {INTERACT_MINUTES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-              </select>
-            </span>
-          )}
-        <span className="hint">{MODE_HELP}</span>
       </div>
 
       <div className="control-group stops">
