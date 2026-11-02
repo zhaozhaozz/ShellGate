@@ -8,6 +8,7 @@ export const CATEGORY_LABEL: Record<string, string> = {
   ask_write_outside_writable: "白名单外写删",
   deny_destructive: "破坏性操作",
   ask_sensitive_read: "读取敏感文件",
+  ask_broad_read: "范围不确定的读取",
   deny_secret_exfiltration: "敏感文件外传",
   ask_network: "网络访问",
   ask_remote: "远程或容器内执行",

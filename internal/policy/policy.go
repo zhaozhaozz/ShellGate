@@ -39,6 +39,7 @@ var Categories = []Category{
 	{"ask_write_outside_writable", "写、删、改权限：白名单目录之外", "rm、mv、> 重定向、chmod、git commit…；也包括敏感文件和当前目录未知时的相对路径"},
 	{"deny_destructive", "破坏性操作", "rm -rf 系统路径、git push -f、git clean -fdx、mkfs、写块设备"},
 	{"ask_sensitive_read", "读取敏感文件", ".env、私钥、凭证"},
+	{"ask_broad_read", "范围不确定的读取", "grep -r / rg 递归搜索、cat * 这类可能读到敏感文件的通配符（白名单目录内）"},
 	{"deny_secret_exfiltration", "敏感文件外传", "读敏感文件并发往网络"},
 	{"ask_network", "网络访问", "curl / wget / git fetch / git push"},
 	{"ask_remote", "远程或容器内执行", "ssh、docker exec / run、kubectl exec"},

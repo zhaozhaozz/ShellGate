@@ -372,6 +372,7 @@ function TestResult({ res }: { res: PolicyTestResult }) {
                   <span key={j} className="path">
                     <span className="mono">{p.absolute || p.raw}</span>
                     <Badge tone={p.sensitive ? "red" : p.writable ? "green" : "grey"}>{p.sensitive ? "敏感" : p.writable ? "白名单内" : SCOPE_LABEL[p.scope] ?? p.scope}</Badge>
+                    {p.maybe_sensitive && <Badge tone="amber">可能含敏感文件</Badge>}
                   </span>
                 ))}
               </li>

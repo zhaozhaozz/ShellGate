@@ -274,7 +274,7 @@ export interface ConnectionPolicy {
 
 // shell-policy explain result (POST /api/policy/test).
 export interface PolicyStep { command: string; rule_id: string; mode: string; action?: string; effect?: Action; reason?: string; partial?: boolean }
-export interface PolicyPath { raw: string; absolute?: string; scope: string; writable?: boolean; sensitive?: boolean }
+export interface PolicyPath { raw: string; absolute?: string; scope: string; writable?: boolean; sensitive?: boolean; maybe_sensitive?: boolean }
 export interface PolicyOperation { type: string; target?: string; paths?: PolicyPath[] }
 export interface PolicyResult { effect: Action; action: string; rule_id?: string; reason?: string; risk_score: number; tags?: string[]; steps?: PolicyStep[]; operations?: PolicyOperation[] }
 export interface PolicyTestResult {

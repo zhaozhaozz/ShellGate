@@ -97,13 +97,16 @@ OP=$(pending); check "approval card carries the category" "$(human "$B/api/ops/$
 human -d '{"reason":"no"}' "$B/api/ops/$OP/deny" >/dev/null
 check "sensitive file inside whitelist asks" "$($S exec --wait 1 "cat $WORK/.env" >/dev/null 2>&1; echo $?)" 124
 human -d '{}' "$B/api/ops/$(pending)/cancel" >/dev/null
+check "recursive search inside whitelist asks as a broad read" "$($S exec --wait 1 "grep -r token $WORK" >/dev/null 2>&1; echo $?; human "$B/api/ops/$(pending)" | jq "d['decision']['category']")" "124
+ask_broad_read"
+human -d '{}' "$B/api/ops/$(pending)/cancel" >/dev/null
 check "policy test explains the decision" "$(human -d "{\"command\":\"rm build/x\",\"cwd\":\"$WORK\"}" "$B/api/policy/test" | jq "(d['decision']['action'], d['result']['rule_id'])")" "('allow', 'allow-writable-dir-mutation')"
 check "policy test shows sudo category" "$(human -d '{"command":"sudo ls"}' "$B/api/policy/test" | jq "d['decision']['category']")" ask_privilege
 human -X PUT -d '{"categories":{"default":"deny"}}' "$B/api/policy/categories" >/dev/null
 check "default rule change applies at once" "$($S exec 'make -v' >/dev/null 2>&1; echo $?)" 126
 human -X PUT -d '{"categories":{"default":"allow"}}' "$B/api/policy/categories" >/dev/null
 check "invalid rule file rejected" "$(human -X PUT -d '{"rule_file":"policy:\n  id: x\nrules:\n  - id: r\n    match: {command.prog: ls}\n    action: ask\n"}' "$B/api/policy/rule-file" | jq "d['code']")" invalid
-check "built-in rule file in use" "$(human "$B/api/policy" | jq "(d['custom'], len(d['categories']))")" "(False, 10)"
+check "built-in rule file in use" "$(human "$B/api/policy" | jq "(d['custom'], len(d['categories']))")" "(False, 11)"
 
 # --- grants are editable after creation; defaults and ssh snippet
 G2=$(human -d "{\"session_id\":\"$SID\"}" "$B/api/grants")
