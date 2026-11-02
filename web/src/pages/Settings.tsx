@@ -15,7 +15,7 @@ export function Settings() {
   return (
     <>
       <div className="page-head">
-        <div><h1>设置</h1><div className="sub">对整个服务生效的配置。命令审核（危险类别、默认规则、规则文件）在 <Link to="/policy">命令策略</Link> 页；白名单目录按连接配置。</div></div>
+        <div><h1>设置</h1><div className="sub">对整个服务生效的配置。命令审核（危险类别、默认规则、规则文件、白名单）在 <Link to="/policy">命令策略</Link> 页：有一份全局策略，每个连接也可以单独配置。</div></div>
       </div>
       <Proxies />
       <GeneralSettings />

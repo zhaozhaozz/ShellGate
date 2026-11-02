@@ -305,7 +305,7 @@ export function ConnectionDialog({ conn, copyFrom, title: titleOverride, onClose
           )}
           <div className="form-section">
             <h3>命令策略</h3>
-            <span className="hint">Agent 在这个连接的会话里提交命令时使用。危险类别和默认规则是全局的，在「命令策略」页设置。</span>
+            <span className="hint">Agent 在这个连接的会话里提交命令时使用。危险类别和规则文件默认跟随全局，可以在「命令策略」页为这个连接单独配置。</span>
           </div>
           <ConnectionPolicyEditor value={policy.lists} onChange={policy.setLists} startDir={kind === "local" ? dir.trim() || policy.loaded?.start_dir : policy.loaded?.start_dir} />
           {policy.err && <div className="err">{policy.err}</div>}

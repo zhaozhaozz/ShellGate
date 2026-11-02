@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -66,7 +67,9 @@ type Input struct {
 	// Cwd is the directory the command will start in ("" = unknown) and
 	// Home the shell's HOME, as reported by the session's prompt hook.
 	Cwd, Home string
-	// Conn is the whitelist and sensitive paths of the session's connection.
+	// Conn is the session's connection policy: whitelist, sensitive paths
+	// and, when the connection has its own, the rule file and simple settings
+	// that replace the global ones.
 	Conn model.ConnectionPolicy
 }
 
@@ -109,11 +112,46 @@ type tempRule struct {
 
 // Engine holds the compiled policy, the temporary approvals and settings.
 // Decisions are made once, at submission; Reload swaps everything at once.
+// Connections with their own command policy are compiled on first use and
+// cached by content, so an edit takes effect on the next command.
 type Engine struct {
 	mu       sync.RWMutex
 	compiled Compiled
 	temp     []tempRule
 	settings model.Settings
+
+	cacheMu sync.Mutex
+	conns   map[string]connCompiled // connection id → its own policy, compiled
+}
+
+type connCompiled struct {
+	key string
+	c   Compiled
+	err error
+}
+
+// cacheKey identifies a command policy by content.
+func cacheKey(cp *model.CommandPolicy) string {
+	names := make([]string, 0, len(cp.Categories))
+	for a := range cp.Categories {
+		names = append(names, a)
+	}
+	sort.Strings(names)
+	var b strings.Builder
+	for _, a := range names {
+		b.WriteString(a + "=" + string(cp.Categories[a]) + ";")
+	}
+	return b.String() + "\x00" + cp.RuleFile
+}
+
+// For returns the policy that judges commands of a connection: its own when
+// it has one, else the global policy. A connection policy that no longer
+// compiles (e.g. stored by an older version) falls back to the global one;
+// own reports whether the connection's own policy is in effect.
+func (e *Engine) For(conn model.ConnectionPolicy) (c Compiled, own bool) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.forLocked(conn)
 }
 
 // New builds an engine. A configuration that does not compile (for example
@@ -168,6 +206,29 @@ func (e *Engine) Compiled() Compiled {
 	return e.compiled
 }
 
+// forLocked is For for callers that already hold e.mu (read).
+func (e *Engine) forLocked(conn model.ConnectionPolicy) (Compiled, bool) {
+	if conn.CommandPolicy == nil {
+		return e.compiled, false
+	}
+	key := cacheKey(conn.CommandPolicy)
+	e.cacheMu.Lock()
+	defer e.cacheMu.Unlock()
+	cc, ok := e.conns[conn.ConnectionID]
+	if !ok || cc.key != key {
+		cc = connCompiled{key: key}
+		cc.c, cc.err = Compile(*conn.CommandPolicy)
+		if e.conns == nil {
+			e.conns = map[string]connCompiled{}
+		}
+		e.conns[conn.ConnectionID] = cc
+	}
+	if cc.err != nil {
+		return e.compiled, false
+	}
+	return cc.c, true
+}
+
 // Evaluate decides one request:
 //
 //  1. interact: grant "approve every operation" → ask; a temporary approval
@@ -204,7 +265,8 @@ func (e *Engine) Explain(in Input) (model.Decision, *shellpolicy.Result) {
 		return model.Decision{Action: def, Reason: "交互模式申请，按默认交互动作处理", Source: "default"}, nil
 	}
 
-	res, err := e.compiled.Effective.Evaluate(in.Command, Env(in))
+	pol, _ := e.forLocked(in.Conn)
+	res, err := pol.Effective.Evaluate(in.Command, Env(in))
 	var dec model.Decision
 	if err != nil {
 		dec = model.Decision{Action: model.ActionAsk, Reason: "命令无法解析，需人工确认：" + err.Error(), Source: "policy", Cwd: in.Cwd}

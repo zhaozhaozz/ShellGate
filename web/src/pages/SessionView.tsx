@@ -248,6 +248,8 @@ function SessionRules({ session, onSession, canInteract, connId, version }: { se
     <>
       <dl className="rule-kv">
         {session.state !== "terminated" && <><dt>审核方式</dt><dd><ModeControl session={session} onSession={onSession} canInteract={canInteract} /></dd></>}
+        <dt>策略</dt>
+        <dd>{cp?.command_policy ? <Badge tone="teal">单独配置</Badge> : <Badge tone="grey">跟随全局</Badge>} <Link to={`/policy?scope=${encodeURIComponent(connId)}`}>查看 / 修改危险类别与规则文件</Link></dd>
         <dt>当前目录</dt><dd>{session.cwd ? <span className="mono">{session.cwd}</span> : <span className="note">未知</span>}</dd>
         <dt>白名单目录</dt><dd>{dirs.length ? dirs.map((d) => <div key={d} className="mono">{d}</div>) : <span className="note">无，写、删都需要审批</span>}</dd>
         <dt>敏感路径</dt><dd>{sensitive.length ? <span title={sensitive.join("\n")}>内置识别 + 追加 {sensitive.length} 条</span> : <span className="note">只用内置识别</span>}</dd>
@@ -262,7 +264,7 @@ function SessionRules({ session, onSession, canInteract, connId, version }: { se
           ))}
         </dd>
       </dl>
-      <p className="note" style={{ margin: 0 }}>白名单和敏感路径{session.connection_id ? `属于连接「${session.connection_name ?? ""}」` : "由本地临时会话共用"}；临时放行只放行这个会话里同一 Agent 的相同命令。危险类别在 <Link to="/policy">命令策略</Link> 页设置。</p>
+      <p className="note" style={{ margin: 0 }}>策略、白名单和敏感路径{session.connection_id ? `属于连接「${session.connection_name ?? ""}」，同一连接的会话共用` : "由本地临时会话共用"}；临时放行只放行这个会话里同一 Agent 的相同命令。</p>
     </>
   );
 }

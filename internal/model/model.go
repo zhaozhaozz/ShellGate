@@ -325,8 +325,12 @@ type ConnectionPolicy struct {
 	// reported; it backs the "起始目录可写" template.
 	StartDir string `json:"start_dir,omitempty"`
 	// Home is the HOME that shell reported (for ~ in tests and templates).
-	Home      string     `json:"home,omitempty"`
-	UpdatedAt *time.Time `json:"updated_at,omitempty"`
+	Home string `json:"home,omitempty"`
+	// CommandPolicy, when set, is this connection's own rule file and simple
+	// settings, used instead of the global command policy (it starts as a
+	// copy of the global one). nil = the connection follows the global policy.
+	CommandPolicy *CommandPolicy `json:"command_policy,omitempty"`
+	UpdatedAt     *time.Time     `json:"updated_at,omitempty"`
 }
 
 // AdhocPolicyID keys the ConnectionPolicy of local sessions started without

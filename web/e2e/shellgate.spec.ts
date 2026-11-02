@@ -174,3 +174,44 @@ test("policy: the rule syntax guide opens in the UI and copies", async ({ page, 
   await page.getByRole("button", { name: "复制", exact: true }).click();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("actions:");
 });
+
+test("policy: a connection gets its own policy, and agents on it are judged by it", async ({ page }) => {
+  // A local shell (judged by the "adhoc" policy) shared with an agent through the API.
+  const sess = await (await page.request.post("/api/sessions", { data: { kind: "local", name: "e2e-own", local: { shell: "/bin/bash" } } })).json();
+  const id = sess.session.id as string;
+  const grant = await (await page.request.post("/api/grants", { data: { session_id: id } })).json();
+  await expect.poll(async () => (await (await page.request.post(`/api/sessions/${id}/control`, { data: { action: "release" } })).json()).controller).toBe("agent");
+  const agentExec = async () => (await (await page.request.post(`/api/agent/sessions/${id}/exec`, {
+    headers: { Authorization: `Bearer ${grant.token}` }, data: { command: "curl -sS --max-time 1 http://127.0.0.1:9/" },
+  })).json()).state as string;
+  const cancelPending = async () => { for (const op of await (await page.request.get("/api/approvals")).json()) await page.request.post(`/api/ops/${op.id}/deny`); };
+
+  expect(await agentExec()).toBe("pending_approval"); // follows the global policy: network asks
+  await cancelPending();
+
+  await page.goto("/policy");
+  await page.locator(".scope-pick select").selectOption({ label: "本地临时会话 · 跟随全局" });
+  await expect(page.locator(".scope-note")).toContainText("跟随全局");
+  const net = page.locator("tr", { hasText: "网络访问" });
+  await expect(net.locator("input").first()).toBeDisabled();
+  await page.getByRole("button", { name: "单独配置（从全局复制）" }).click();
+  await expect(page.locator(".scope-note")).toContainText("单独配置");
+  await net.getByText("拒绝", { exact: true }).click();
+  await expect(net.locator("label.deny input")).toBeChecked();
+  await shot(page, "policy-own");
+
+  expect(await agentExec()).toBe("denied"); // judged by the connection's own policy
+  // The global policy is untouched.
+  await page.locator(".scope-pick select").selectOption({ value: "" });
+  await expect(page.locator(".scope-note")).toContainText("本地临时会话");
+  await expect(page.locator("tr", { hasText: "网络访问" }).locator("label.ask input")).toBeChecked();
+
+  // Back to the global policy.
+  await page.locator(".scope-pick select").selectOption({ value: "adhoc" });
+  await page.getByRole("button", { name: "恢复跟随全局" }).click();
+  await page.getByRole("dialog", { name: /恢复跟随全局策略/ }).getByRole("button", { name: "恢复跟随全局" }).click();
+  await expect(page.locator(".scope-note")).toContainText("跟随全局");
+  expect(await agentExec()).toBe("pending_approval");
+  await cancelPending();
+  await page.request.post(`/api/sessions/${id}/terminate`);
+});

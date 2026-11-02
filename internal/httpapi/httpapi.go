@@ -109,6 +109,7 @@ func New(svc *service.Service, mcpHandler http.Handler, static fs.FS, logger *sl
 	human.HandleFunc("DELETE /policy/rule-file", a.resetRuleFile)
 	human.HandleFunc("GET /policy/connections/{id}", a.getConnectionPolicy)
 	human.HandleFunc("PUT /policy/connections/{id}", a.putConnectionPolicy)
+	human.HandleFunc("PUT /policy/connections/{id}/own", a.putOwnPolicy)
 	human.HandleFunc("GET /policy/guide", a.getPolicyGuide)
 	human.HandleFunc("GET /policy/rules", a.listRules)
 	human.HandleFunc("DELETE /policy/rules/{id}", a.deleteRule)
@@ -936,7 +937,8 @@ func (a *API) testProxy(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) getPolicy(w http.ResponseWriter, r *http.Request) {
-	out, err := a.svc.GetPolicy()
+	// ?connection_id= selects a connection's policy ("adhoc" for ad-hoc local shells).
+	out, err := a.svc.GetPolicy(r.URL.Query().Get("connection_id"))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -952,7 +954,7 @@ func (a *API) putCategories(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	out, err := a.svc.UpdateCategories(in.Categories)
+	out, err := a.svc.UpdateCategories(r.URL.Query().Get("connection_id"), in.Categories)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -968,7 +970,7 @@ func (a *API) putRuleFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	out, err := a.svc.UpdateRuleFile(in.RuleFile)
+	out, err := a.svc.UpdateRuleFile(r.URL.Query().Get("connection_id"), in.RuleFile)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -977,7 +979,23 @@ func (a *API) putRuleFile(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) resetRuleFile(w http.ResponseWriter, r *http.Request) {
-	out, err := a.svc.UpdateRuleFile("")
+	out, err := a.svc.UpdateRuleFile(r.URL.Query().Get("connection_id"), "")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, out)
+}
+
+func (a *API) putOwnPolicy(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Own bool `json:"own"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	out, err := a.svc.SetOwnPolicy(r.PathValue("id"), in.Own)
 	if err != nil {
 		writeErr(w, err)
 		return

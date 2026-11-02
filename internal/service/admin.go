@@ -446,15 +446,22 @@ func (s *Service) DeleteRule(id string) error {
 	return nil
 }
 
-// PolicyView is the command policy page: the rule file and, for every
-// category of the simple settings, the effect in force.
+// PolicyView is the command policy page for one scope: the global policy, or
+// one connection (model.AdhocPolicyID for ad-hoc local shells). A connection
+// either follows the global policy (Inherited: the view shows the global one,
+// read-only) or has its own rule file and simple settings.
 type PolicyView struct {
-	RuleFile        string         `json:"rule_file"`         // text in effect (the built-in default when not customized)
-	Custom          bool           `json:"custom"`            // a rule file was saved
-	DefaultRuleFile string         `json:"default_rule_file"` // built-in default, for "restore default"
+	Scope           string         `json:"scope"`               // "" = global, else the connection id
+	Inherited       bool           `json:"inherited,omitempty"` // connection without its own policy
+	RuleFile        string         `json:"rule_file"`           // text in effect (the built-in default when not customized)
+	Custom          bool           `json:"custom"`              // a rule file was saved
+	DefaultRuleFile string         `json:"default_rule_file"`   // built-in default, for "restore default"
 	Categories      []CategoryView `json:"categories"`
-	LoadError       string         `json:"load_error,omitempty"` // the saved rule file no longer compiles; the built-in default is used
+	LoadError       string         `json:"load_error,omitempty"` // the saved rule file no longer compiles; a fallback is used
 	UpdatedAt       *time.Time     `json:"updated_at,omitempty"`
+	// OwnPolicies (global view) lists the connections with their own policy,
+	// which global changes do not affect.
+	OwnPolicies []string `json:"own_policies,omitempty"`
 }
 
 type CategoryView struct {
@@ -465,15 +472,54 @@ type CategoryView struct {
 	Rules      int          `json:"rules"`                 // rules using the action
 }
 
-func (s *Service) GetPolicy() (PolicyView, error) {
-	cp, _, err := s.store.LoadCommandPolicy()
+// GetPolicy returns the policy view of a scope ("" = global).
+func (s *Service) GetPolicy(scope string) (PolicyView, error) {
+	global, _, err := s.store.LoadCommandPolicy()
 	if err != nil {
 		return PolicyView{}, err
 	}
-	return s.policyView(cp), nil
+	if scope == "" {
+		v := s.policyView(global, s.policy.Compiled())
+		v.OwnPolicies = s.ownPolicies()
+		return v, nil
+	}
+	if err := s.checkPolicyConnection(scope); err != nil {
+		return PolicyView{}, err
+	}
+	conn, err := s.store.GetConnectionPolicy(scope)
+	if err != nil {
+		return PolicyView{}, err
+	}
+	if conn.CommandPolicy == nil {
+		v := s.policyView(global, s.policy.Compiled())
+		v.Scope, v.Inherited = scope, true
+		return v, nil
+	}
+	v := s.policyView(*conn.CommandPolicy, s.policy.Compiled())
+	v.Scope = scope
+	return v, nil
 }
 
-func (s *Service) policyView(cp model.CommandPolicy) PolicyView {
+// ownPolicies lists the connection ids (and "adhoc") that have their own policy.
+func (s *Service) ownPolicies() []string {
+	ids := []string{model.AdhocPolicyID}
+	if conns, err := s.store.ListConnections(); err == nil {
+		for _, c := range conns {
+			ids = append(ids, c.ID)
+		}
+	}
+	var out []string
+	for _, id := range ids {
+		if cp, err := s.store.GetConnectionPolicy(id); err == nil && cp.CommandPolicy != nil {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// policyView renders a command policy; fallback is shown when the stored rule
+// file no longer compiles.
+func (s *Service) policyView(cp model.CommandPolicy, fallback policy.Compiled) PolicyView {
 	v := PolicyView{Custom: strings.TrimSpace(cp.RuleFile) != "", DefaultRuleFile: string(shellpolicy.DefaultYAML()), UpdatedAt: cp.UpdatedAt}
 	v.RuleFile = cp.RuleFile
 	if !v.Custom {
@@ -482,7 +528,7 @@ func (s *Service) policyView(cp model.CommandPolicy) PolicyView {
 	c, err := policy.Compile(cp)
 	if err != nil {
 		v.LoadError = err.Error()
-		c = s.policy.Compiled()
+		c = fallback
 	}
 	for _, cat := range policy.Categories {
 		cv := CategoryView{Category: cat}
@@ -498,12 +544,32 @@ func (s *Service) policyView(cp model.CommandPolicy) PolicyView {
 	return v
 }
 
-// UpdateCategories saves simple settings: action → allow / ask / deny.
-// Categories the rule file does not define cannot be set.
-func (s *Service) UpdateCategories(in map[string]model.Action) (PolicyView, error) {
+// loadScope returns the command policy a scope edits. A connection that
+// follows the global policy has nothing to edit until it gets its own.
+func (s *Service) loadScope(scope string) (model.CommandPolicy, *model.ConnectionPolicy, error) {
+	if scope == "" {
+		cp, _, err := s.store.LoadCommandPolicy()
+		return cp, nil, err
+	}
+	if err := s.checkPolicyConnection(scope); err != nil {
+		return model.CommandPolicy{}, nil, err
+	}
+	conn, err := s.store.GetConnectionPolicy(scope)
+	if err != nil {
+		return model.CommandPolicy{}, nil, err
+	}
+	if conn.CommandPolicy == nil {
+		return model.CommandPolicy{}, nil, errf(409, "invalid", "这个连接跟随全局命令策略；先切换为单独配置再修改")
+	}
+	return *conn.CommandPolicy, &conn, nil
+}
+
+// UpdateCategories saves simple settings (action → allow / ask / deny) of a
+// scope. Categories the rule file does not define cannot be set.
+func (s *Service) UpdateCategories(scope string, in map[string]model.Action) (PolicyView, error) {
 	s.policyMu.Lock()
 	defer s.policyMu.Unlock()
-	cp, _, err := s.store.LoadCommandPolicy()
+	cp, conn, err := s.loadScope(scope)
 	if err != nil {
 		return PolicyView{}, err
 	}
@@ -528,15 +594,15 @@ func (s *Service) UpdateCategories(in map[string]model.Action) (PolicyView, erro
 		}
 		cp.Categories[action] = eff
 	}
-	return s.savePolicy(cp, map[string]any{"categories": in})
+	return s.savePolicy(scope, conn, cp, map[string]any{"categories": in})
 }
 
-// UpdateRuleFile saves a rule file after validating it. Saving the built-in
-// default text clears the customization.
-func (s *Service) UpdateRuleFile(text string) (PolicyView, error) {
+// UpdateRuleFile saves a scope's rule file after validating it. Saving the
+// built-in default text (or "") goes back to the built-in default.
+func (s *Service) UpdateRuleFile(scope, text string) (PolicyView, error) {
 	s.policyMu.Lock()
 	defer s.policyMu.Unlock()
-	cp, _, err := s.store.LoadCommandPolicy()
+	cp, conn, err := s.loadScope(scope)
 	if err != nil {
 		return PolicyView{}, err
 	}
@@ -547,19 +613,72 @@ func (s *Service) UpdateRuleFile(text string) (PolicyView, error) {
 	if _, err := policy.Compile(cp); err != nil {
 		return PolicyView{}, errf(400, "invalid", "规则文件无效：%v", err)
 	}
-	return s.savePolicy(cp, map[string]any{"rule_file_bytes": len(text), "custom": text != ""})
+	return s.savePolicy(scope, conn, cp, map[string]any{"rule_file_bytes": len(text), "custom": text != ""})
 }
 
-func (s *Service) savePolicy(cp model.CommandPolicy, detail map[string]any) (PolicyView, error) {
+// savePolicy stores a scope's command policy: the global one (and reloads
+// the engine) or a connection's own (picked up on the next command).
+func (s *Service) savePolicy(scope string, conn *model.ConnectionPolicy, cp model.CommandPolicy, detail map[string]any) (PolicyView, error) {
 	now := time.Now()
 	cp.UpdatedAt = &now
-	if err := s.store.SaveCommandPolicy(cp); err != nil {
+	if conn == nil {
+		if err := s.store.SaveCommandPolicy(cp); err != nil {
+			return PolicyView{}, err
+		}
+		s.reloadPolicy()
+	} else {
+		conn.CommandPolicy = &cp
+		if err := s.store.PutConnectionPolicy(*conn); err != nil {
+			return PolicyView{}, err
+		}
+		detail["connection_id"] = scope
+	}
+	s.Audit(model.AuditEvent{Type: "policy.update", Agent: "human", Detail: detail})
+	s.publish(Event{Kind: "policy", ID: scope})
+	return s.GetPolicy(scope)
+}
+
+// SetOwnPolicy switches a connection between the global command policy and
+// its own. Turning it on copies the global rule file and simple settings as
+// the starting point; turning it off drops the connection's own policy.
+func (s *Service) SetOwnPolicy(id string, own bool) (PolicyView, error) {
+	if err := s.checkPolicyConnection(id); err != nil {
 		return PolicyView{}, err
 	}
-	s.reloadPolicy()
-	s.Audit(model.AuditEvent{Type: "policy.update", Agent: "human", Detail: detail})
-	s.publish(Event{Kind: "policy"})
-	return s.policyView(cp), nil
+	s.policyMu.Lock()
+	conn, err := s.store.GetConnectionPolicy(id)
+	if err != nil {
+		s.policyMu.Unlock()
+		return PolicyView{}, err
+	}
+	changed := own != (conn.CommandPolicy != nil)
+	if changed {
+		if own {
+			global, _, err := s.store.LoadCommandPolicy()
+			if err != nil {
+				s.policyMu.Unlock()
+				return PolicyView{}, err
+			}
+			now := time.Now()
+			copied := model.CommandPolicy{RuleFile: global.RuleFile, Categories: map[string]model.Action{}, UpdatedAt: &now}
+			for a, e := range global.Categories {
+				copied.Categories[a] = e
+			}
+			conn.CommandPolicy = &copied
+		} else {
+			conn.CommandPolicy = nil
+		}
+		err = s.store.PutConnectionPolicy(conn)
+	}
+	s.policyMu.Unlock()
+	if err != nil {
+		return PolicyView{}, err
+	}
+	if changed {
+		s.Audit(model.AuditEvent{Type: "connection_policy.update", Agent: "human", Detail: map[string]any{"connection_id": id, "own_policy": own}})
+		s.publish(Event{Kind: "policy", ID: id})
+	}
+	return s.GetPolicy(id)
 }
 
 // PolicyGuide is shell-policy's rule writing guide (Markdown) for the UI.
@@ -662,6 +781,8 @@ type PolicyTestResult struct {
 	Decision model.Decision      `json:"decision"`
 	Result   *shellpolicy.Result `json:"result,omitempty"`
 	Env      PolicyTestEnv       `json:"env"`
+	// OwnPolicy: judged by the connection's own command policy, not the global one.
+	OwnPolicy bool `json:"own_policy"`
 }
 
 // PolicyTestEnv is the environment the test command was judged in.
@@ -696,7 +817,8 @@ func (s *Service) TestPolicy(t PolicyTest) (PolicyTestResult, error) {
 	in := policy.Input{Kind: t.Kind, Command: t.Command, AgentName: t.Agent, Cwd: t.Cwd, Home: t.Home, Conn: conn}
 	dec, res := s.policy.Explain(in)
 	env := policy.Env(in)
-	return PolicyTestResult{Decision: dec, Result: res, Env: PolicyTestEnv{Cwd: env.Cwd, Home: env.Home, WritableDirs: env.WritableDirs, SensitivePaths: env.SensitivePaths}}, nil
+	_, own := s.policy.For(conn)
+	return PolicyTestResult{Decision: dec, Result: res, OwnPolicy: own, Env: PolicyTestEnv{Cwd: env.Cwd, Home: env.Home, WritableDirs: env.WritableDirs, SensitivePaths: env.SensitivePaths}}, nil
 }
 
 func (s *Service) UpdateSettings(in model.Settings) (model.Settings, error) {

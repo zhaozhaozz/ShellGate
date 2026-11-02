@@ -245,7 +245,11 @@ export interface CategoryView {
   file_effect?: Action;  // as written in the rule file
   rules: number;
 }
+// Command policy of one scope: the global one (scope "") or a connection's.
 export interface PolicyView {
+  scope: string;
+  inherited?: boolean;      // connection follows the global policy (view shows the global one)
+  own_policies?: string[];  // global view: connections with their own policy
   rule_file: string;
   custom: boolean;
   default_rule_file: string;
@@ -261,6 +265,8 @@ export interface ConnectionPolicy {
   sensitive_paths: string[];
   start_dir?: string;  // observed first directory of the last shell
   home?: string;
+  // The connection's own rule file and simple settings; absent = follows the global policy.
+  command_policy?: { rule_file?: string; categories?: Record<string, Action> };
   updated_at?: string;
 }
 
@@ -273,6 +279,7 @@ export interface PolicyTestResult {
   decision: Decision;
   result?: PolicyResult;
   env: { cwd: string; home: string; writable_dirs: string[] | null; sensitive_paths: string[] | null };
+  own_policy: boolean; // judged by the connection's own policy
 }
 
 export interface AuditEvent {

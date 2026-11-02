@@ -180,3 +180,41 @@ func TestValidateConnectionPolicy(t *testing.T) {
 		}
 	}
 }
+
+// A connection with its own command policy is judged by it; one without
+// follows the global policy. Edits to the own policy apply to the next
+// command, and an own policy that no longer compiles falls back to global.
+func TestConnectionOwnPolicy(t *testing.T) {
+	e := engine(t, model.CommandPolicy{}) // global: network asks
+	own := func(cp *model.CommandPolicy) func(*Input) {
+		return func(in *Input) { in.Conn.ConnectionID = "con_a"; in.Conn.CommandPolicy = cp }
+	}
+	if d := exec(e, "curl https://x"); d.Action != model.ActionAsk {
+		t.Fatalf("global: got %s", d.Action)
+	}
+	cp := &model.CommandPolicy{Categories: map[string]model.Action{"ask_network": model.ActionDeny}}
+	if d := exec(e, "curl https://x", own(cp)); d.Action != model.ActionDeny || d.Category != "ask_network" {
+		t.Fatalf("own policy: got %s/%s", d.Action, d.Category)
+	}
+	if _, isOwn := e.For(model.ConnectionPolicy{ConnectionID: "con_a", CommandPolicy: cp}); !isOwn {
+		t.Fatal("For: own policy not reported")
+	}
+	// Another connection without its own policy still follows the global one.
+	if d := exec(e, "curl https://x", func(in *Input) { in.Conn.ConnectionID = "con_b" }); d.Action != model.ActionAsk {
+		t.Fatalf("other connection: got %s", d.Action)
+	}
+	// Edit takes effect immediately (cache keyed by content). "Allow" turns the
+	// network rules off, so the default rule decides; allow that too.
+	cp2 := &model.CommandPolicy{Categories: map[string]model.Action{"ask_network": model.ActionAllow, "default": model.ActionAllow}}
+	if d := exec(e, "curl https://x", own(cp2)); d.Action != model.ActionAllow {
+		t.Fatalf("edited own policy: got %s", d.Action)
+	}
+	// A broken own rule file falls back to the global policy.
+	bad := &model.CommandPolicy{RuleFile: "rules: [\n"}
+	if d := exec(e, "curl https://x", own(bad)); d.Action != model.ActionAsk {
+		t.Fatalf("broken own policy: got %s", d.Action)
+	}
+	if _, isOwn := e.For(model.ConnectionPolicy{ConnectionID: "con_a", CommandPolicy: bad}); isOwn {
+		t.Fatal("broken own policy reported as in effect")
+	}
+}
