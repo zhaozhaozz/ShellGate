@@ -5,7 +5,7 @@ import { ApprovalCard } from "../components/ApprovalCard";
 import { Badge, Empty, SessionStateBadge } from "../components/Bits";
 import { ConnectFlow, credentialNeeded } from "../components/ConnectFlow";
 import { useConfirm } from "../components/Confirm";
-import { ConnectionPolicyDialog, policyPath } from "../components/ConnectionPolicyEditor";
+import { policyPath } from "../components/ConnectionPolicyEditor";
 import { ControlPanel } from "../components/ControlPanel";
 import { ModeControl } from "../components/ModeControl";
 import { GrantEditor } from "../components/GrantEditor";
@@ -42,8 +42,6 @@ export function SessionView() {
   const [creating, setCreating] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
   const [editName, setEditName] = useState<string | null>(null);
-  const [policyOpen, setPolicyOpen] = useState(false);
-  const [policyVersion, setPolicyVersion] = useState(0);
   const [showEndedGrants, setShowEndedGrants] = useState(false);
   const policyConnId = session?.connection_id || "adhoc";
 
@@ -173,8 +171,8 @@ export function SessionView() {
                 </section>
                 {session && (
                   <section className="side-section">
-                    <div className="side-section-head"><h3>命令审核</h3><button className="btn sm" onClick={() => setPolicyOpen(true)}>编辑白名单</button></div>
-                    <SessionRules session={session} onSession={setSession} canInteract={activeGrants.some((g) => g.capabilities.includes("interact"))} connId={policyConnId} version={policyVersion} />
+                    <div className="side-section-head"><h3>命令审核</h3><Link className="btn sm" to={`/policy?scope=${encodeURIComponent(policyConnId)}&session=${encodeURIComponent(id)}`}>配置执行策略</Link></div>
+                    <SessionRules session={session} onSession={setSession} canInteract={activeGrants.some((g) => g.capabilities.includes("interact"))} connId={policyConnId} />
                   </section>
                 )}
               </div>
@@ -215,10 +213,7 @@ export function SessionView() {
           onCancel={() => setReconnecting(false)}
         />
       )}
-      {policyOpen && session && (
-        <ConnectionPolicyDialog connId={policyConnId} title={`命令策略：${session.connection_name || "本地临时会话"}`}
-          startDir={conn?.local?.dir || session.start_dir} onClose={() => setPolicyOpen(false)} onSaved={() => setPolicyVersion((v) => v + 1)} />
-      )}
+
     </div>
   );
 }
@@ -227,7 +222,7 @@ export function SessionView() {
 // review mode (command / interactive window), the directory the shell is in,
 // the connection's whitelist and extra sensitive paths, and the temporary
 // approvals granted here (revocable in place).
-function SessionRules({ session, onSession, canInteract, connId, version }: { session: Session; onSession: (s: Session) => void; canInteract: boolean; connId: string; version: number }) {
+function SessionRules({ session, onSession, canInteract, connId }: { session: Session; onSession: (s: Session) => void; canInteract: boolean; connId: string }) {
   const toast = useToast();
   const [cp, setCp] = useState<ConnectionPolicy | null>(null);
   const [rules, setRules] = useState<Rule[]>([]);
@@ -235,7 +230,7 @@ function SessionRules({ session, onSession, canInteract, connId, version }: { se
   const loadRules = useCallback(() => {
     get<Rule[]>("/api/policy/rules").then((xs) => setRules(xs.filter((r) => r.session_id === session.id && !(r.expires_at && new Date(r.expires_at).getTime() < Date.now())))).catch(() => {});
   }, [session.id]);
-  useEffect(() => { load(); }, [load, version]);
+  useEffect(() => { load(); }, [load]);
   useEffect(() => { loadRules(); }, [loadRules]);
   useEvents(["policy"], (ev) => { if (!ev.id || ev.id === connId) load(); });
   useEvents(["rule"], loadRules);
@@ -249,9 +244,9 @@ function SessionRules({ session, onSession, canInteract, connId, version }: { se
       <dl className="rule-kv">
         {session.state !== "terminated" && <><dt>审核方式</dt><dd><ModeControl session={session} onSession={onSession} canInteract={canInteract} /></dd></>}
         <dt>策略</dt>
-        <dd>{cp?.command_policy ? <Badge tone="teal">单独配置</Badge> : <Badge tone="grey">跟随全局</Badge>} <Link to={`/policy?scope=${encodeURIComponent(connId)}`}>查看 / 修改危险类别与规则文件</Link></dd>
+        <dd>{cp?.command_policy ? <Badge tone="teal">单独配置</Badge> : <Badge tone="grey">跟随全局</Badge>}</dd>
         <dt>当前目录</dt><dd>{session.cwd ? <span className="mono">{session.cwd}</span> : <span className="note">未知</span>}</dd>
-        <dt>白名单目录</dt><dd>{dirs.length ? dirs.map((d) => <div key={d} className="mono">{d}</div>) : <span className="note">无，写、删都需要审批</span>}</dd>
+        <dt>白名单目录</dt><dd>{dirs.length ? dirs.map((d) => <div key={d} className="mono">{d}</div>) : <span className="note">无，按命令策略判定</span>}</dd>
         <dt>敏感路径</dt><dd>{sensitive.length ? <span title={sensitive.join("\n")}>内置识别 + 追加 {sensitive.length} 条</span> : <span className="note">只用内置识别</span>}</dd>
         <dt>临时放行</dt>
         <dd>

@@ -269,3 +269,29 @@ test("grant execution modes persist and govern real agent commands", async ({ pa
   await page.request.put("/api/policy/connections/adhoc/own", { data: { own: false } });
   await page.request.post(`/api/sessions/${id}/terminate`);
 });
+
+
+test("session policy entry edits whitelist and danger categories on the same page", async ({ page }) => {
+  const id = await openLocalSession(page, "e2e-unified-policy");
+  await expect(page.getByRole("button", { name: "编辑白名单" })).toHaveCount(0);
+  await page.getByRole("link", { name: "配置执行策略" }).click();
+  await expect(page.getByLabel("配置对象")).toHaveValue("adhoc");
+  await expect(page.getByRole("heading", { name: "白名单与敏感路径", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "危险操作", exact: true })).toBeVisible();
+  await page.getByPlaceholder("/home/me/project").fill("/srv/e2e-whitelist");
+  await page.getByRole("button", { name: "添加目录", exact: true }).click();
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await expect.poll(async () => (await (await page.request.get("/api/policy/connections/adhoc")).json()).writable_dirs).toContain("/srv/e2e-whitelist");
+  await page.getByRole("button", { name: "单独配置（从全局复制）" }).click();
+  const network = page.locator(".policy-table tr", { hasText: "网络访问" });
+  await network.getByText("拒绝", { exact: true }).click();
+  await expect.poll(async () => (await (await page.request.get("/api/policy?connection_id=adhoc")).json()).categories.find((c: {action: string}) => c.action === "ask_network").effect).toBe("deny");
+  await page.getByRole("tab", { name: "规则文件" }).click();
+  await expect(page.getByRole("button", { name: "语法说明" })).toBeVisible();
+  await page.getByRole("link", { name: "← 返回会话" }).click();
+  await expect(page).toHaveURL(new RegExp(`/sessions/${id}$`));
+  await expect(page.locator(".rule-kv")).toContainText("/srv/e2e-whitelist");
+  await expect(page.locator(".rule-kv")).toContainText("单独配置");
+  await page.request.put("/api/policy/connections/adhoc/own", { data: { own: false } });
+  await page.request.post(`/api/sessions/${id}/terminate`);
+});

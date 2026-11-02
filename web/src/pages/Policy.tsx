@@ -11,7 +11,7 @@ import { categoryLabel, exactCommand } from "../policy";
 import type { Action, Connection, ConnectionPolicy, OpKind, PolicyTestResult, PolicyView, Rule, Session } from "../types";
 import { copy, errMsg, fmtTime } from "../util";
 
-type Tab = "simple" | "file" | "lists" | "temp" | "test";
+type Tab = "simple" | "file" | "temp" | "test";
 
 const ADHOC = "adhoc";
 
@@ -25,6 +25,7 @@ const scopeQuery = (scope: string) => (scope ? `?connection_id=${encodeURICompon
 export function Policy() {
   const [sp, setSp] = useSearchParams();
   const scope = sp.get("scope") ?? "";
+  const sessionId = sp.get("session");
   const [conns, setConns] = useState<Connection[]>([]);
   const [view, setView] = useState<PolicyView | null>(null);
   const [own, setOwn] = useState<string[]>([]);
@@ -38,20 +39,18 @@ export function Policy() {
   useEffect(() => { setView(null); load(); }, [load]);
   useEffect(() => { get<Connection[]>("/api/connections").then(setConns).catch(() => {}); }, []);
   useEvents(["policy", "connection"], load);
-  useEffect(() => { if (!scope && tab === "lists") setTab("simple"); }, [scope, tab]);
 
   const pick = (v: string) => { const n = new URLSearchParams(sp); if (v) n.set("scope", v); else n.delete("scope"); setSp(n, { replace: true }); };
   const scopeName = (id: string) => (id === ADHOC ? "本地临时会话" : conns.find((c) => c.id === id)?.name ?? id);
   const onView = (v: PolicyView) => { setView(v); load(); };
   const readOnly = !!view?.inherited;
   const tabs: { key: Tab; label: string }[] = [{ key: "simple", label: "简单设置" }, { key: "file", label: "规则文件" }];
-  if (scope) tabs.push({ key: "lists", label: "白名单与敏感路径" });
   tabs.push({ key: "temp", label: "临时放行" }, { key: "test", label: "测试命令" });
 
   return (
     <>
       <div className="page-head">
-        <div><h1>命令策略</h1><div className="sub">Agent 提交的每条命令先由 shell-policy 解析：识别出读、写、删、提权、网络、远程等操作和涉及的路径，再按规则给出允许 / 询问 / 拒绝。修改立即生效；Agent 看不到这些设置，也不能批准自己的操作。</div></div>
+        <div>{sessionId && <Link to={`/sessions/${encodeURIComponent(sessionId)}`} className="note">← 返回会话</Link>}<h1>命令策略</h1><div className="sub">授权的执行策略为「按策略」时，Agent 提交的命令由 shell-policy 解析：识别出读、写、删、提权、网络、远程等操作和涉及的路径，再按规则给出允许 / 询问 / 拒绝。修改立即生效；Agent 看不到这些设置，也不能批准自己的操作。</div></div>
       </div>
       {err && <div className="err">{err}</div>}
       <div className="panel section scope-bar">
@@ -69,9 +68,11 @@ export function Policy() {
       </div>
       {view?.load_error && <div className="err">已保存的规则文件无法加载，当前使用{scope ? "全局策略" : "内置默认规则"}：{view.load_error}</div>}
       <Tabs<Tab> value={tab} onChange={setTab} items={tabs} />
-      {tab === "simple" && view && <SimpleSettings view={view} readOnly={readOnly} onView={onView} />}
+      {tab === "simple" && view && <>
+        {scope && <ScopeLists key={scope} connId={scope} />}
+        <SimpleSettings view={view} readOnly={readOnly} onView={onView} />
+      </>}
       {tab === "file" && view && <RuleFile view={view} readOnly={readOnly} onView={onView} onGuide={() => setGuide(true)} />}
-      {tab === "lists" && scope && <ScopeLists key={scope} connId={scope} />}
       {tab === "temp" && <TempRules />}
       {/* Kept mounted: switching away to change a setting and back keeps the command and result. */}
       <div hidden={tab !== "test"}><TestBox key={scope} initialConn={scope || ADHOC} /></div>
@@ -151,7 +152,7 @@ function SimpleSettings({ view, readOnly, onView }: { view: PolicyView; readOnly
       {!view.scope && (
         <div className="panel section">
           <div className="panel-head"><h2>白名单目录与敏感路径</h2></div>
-          <div className="panel-body note">按连接分别配置：在上面的「配置对象」里选一个连接（或「本地临时会话」），在「白名单与敏感路径」标签里修改；也可以在会话侧栏的「命令审核」里修改。白名单目录内的读、写、删自动放行；敏感文件、sudo、远程 / 容器内执行、带动态参数的删除仍按上面的类别处理。</div>
+          <div className="panel-body note">按连接分别配置：在上面的「配置对象」里选一个连接（或「本地临时会话」），在当前「简单设置」页同时修改白名单、敏感路径和危险类别；会话侧栏的「配置执行策略」会直接选中对应连接。白名单目录内的读、写、删自动放行；敏感文件、sudo、远程 / 容器内执行、带动态参数的删除仍按上面的类别处理。</div>
         </div>
       )}
       <p className="note">交互模式申请的默认动作、输出缓冲等其他全局配置在 <Link to="/settings">设置</Link> 页。</p>
