@@ -8,15 +8,15 @@ ShellGate does not run a model and does not plan tasks. It manages **terminal se
 browser (xterm)  ──┐                                   ┌── local PTY (bash/zsh/sh)
 sgsh CLI  ─────────┼─► REST/WS ─► service ─► session ──┤
 ssh client ────────┼─► SSH ingress ─┘  │       │       └── upstream SSH (password / key / MFA in the UI)
-MCP client ────────┘                   │  policy engine (allow / ask / deny)
-                                       └─ SQLite: connections (encrypted creds), grants, rules, op history, audit
+MCP client ────────┘                   │  command policy: shell-policy (allow / ask / deny)
+                                       └─ SQLite: connections (encrypted creds), grants, command policy, op history, audit
 ```
 
 ## What it guarantees (and what it does not)
 
 - **One real session.** Human and agent share the same shell process: working directory, environment, foreground program, scrollback.
 - **Single input owner, human first.** Input belongs to either the human or the agent. The human can take over at any moment; taking over cancels the agent's queued and pending commands and rejects new input until control is released.
-- **Two agent modes with different review semantics.** In *command mode* every submitted command is checked by the rule chain (`allow` / `ask` / `deny`) and runs only after approval. In *interactive mode* the agent gets raw keystrokes for a bounded time; the *entry* is reviewed, individual keystrokes are not, and the UI says so.
+- **Two agent modes with different review semantics.** In *command mode* every submitted command is checked by the command policy (`allow` / `ask` / `deny`, see below) and runs only once allowed or approved. In *interactive mode* the agent gets raw keystrokes for a bounded time; the *entry* is reviewed, individual keystrokes are not, and the UI says so.
 - **Credentials stay in the server.** SSH passwords, private keys, passphrases and MFA prompts are entered in the browser. Agents receive a session token, never the upstream credential, and cannot open other targets.
 - **Sensitive mode.** The human (or the agent, subject to confirmation) can enter sensitive mode: agent input is blocked, and terminal output is forwarded only to the human's browser; it is not stored in the scrollback, op output, audit log or server log. The agent only learns "done".
 - **Same rules on every interface.** CLI, SSH ingress and MCP all call the same service layer; there is no path around policy or control ownership.
@@ -53,10 +53,26 @@ The web password is printed once on first start (or set `SHELLGATE_PASSWORD`; `s
    **密钥 (Keys)** manages SSH key pairs: generate a new ed25519/RSA pair (the public key is shown for `authorized_keys`), pick an existing private key from the ShellGate host through a file browser, or paste one. Private keys are stored encrypted and never returned; connections simply reference a key pair, and the connection dialog can generate or pick a key inline.
 2. Open the session. The terminal is yours until you press **交还给 Agent**.
 3. **共享授权 → 创建授权** creates a grant with one click and shows the token with CLI / MCP / SSH tabs to copy to the agent (the token is shown once). Its name, capabilities (`observe`, `exec`, `interact`, `assist`), "every command needs approval" and expiry are edited in the session sidebar at any time and apply to the agent's next request. The SSH snippet uses the shell's real user name; the ingress identifies the agent by the token, not the user name.
-4. Watch the agent work. A pending command appears inside the terminal at the prompt, where it would be typed, in a highlighted style, with a floating bar right under it holding 批准 / 放行 30 分钟 / 拒绝 (assist requests show 已完成 and 进入敏感模式), so it can be answered without leaving the shell view. The side panel and the **待审批** inbox list the same requests with the full text, the rule that triggered and other temporary-allow durations.
+4. Watch the agent work. A pending command appears inside the terminal at the prompt, where it would be typed, in a highlighted style, with a floating bar right under it holding 批准 / 放行 30 分钟 / 拒绝 (assist requests show 已完成 and 进入敏感模式), so it can be answered without leaving the shell view. The side panel and the **待审批** inbox list the same requests with the full text, the category that triggered (for example 提权 or 白名单外写删), the directory the command starts in and other temporary-allow durations.
 5. **接管** to type yourself (this pauses the agent), **中断前台** to send Ctrl-C, **终止会话** to end it. These are three different buttons on purpose.
 6. When the agent asks for help (password, MFA, a choice), enter **敏感模式** if secrets are involved, do the step, then **已完成，通知 Agent**.
 7. Revoke the grant or terminate the session when done. Revocation is immediate and cancels the agent's pending requests.
+
+## Command policy
+
+Agent commands are judged by [shell-policy](../shell_permission) (the `shellpolicy` package of the sibling `shell_permission` repository, linked through a `replace` in `go.mod`, so building needs that checkout next to this one). It parses the command, finds the files it reads, writes and deletes, sudo, network, remote and container use, and runs a rule chain. Configuration lives in three places:
+
+- **命令策略 · 简单设置** (global): for each danger category — 提权, 白名单外写删, 破坏性操作, 读取敏感文件, 敏感文件外传, 网络访问, 远程或容器内执行, 包管理, 内联脚本 — choose 允许 / 询问 / 拒绝, plus the **默认规则** for commands no category decides (initially 询问). Choosing 允许 for a category stops it asking or denying; the other categories still apply to the same command. Shell builtins without side effects (`cd`, `pwd`, `echo`, plain `export`) are always allowed; changing `PATH`, aliases, traps, defining functions and `exit` ask.
+- **命令策略 · 规则文件** (global): the full shell-policy YAML for advanced rules, validated before saving and restorable to the built-in default. Each category is a named action of this file; the simple settings set the effect of that action, the file decides how commands are matched.
+- **连接 · 命令策略** (per connection, in the connection dialog, the session sidebar, and the 本地 Shell row for ad-hoc local shells): **白名单目录** — reads, writes and deletes inside are allowed automatically — and extra **敏感路径**. Templates add common sensitive files (`~/.ssh/`, `.env`, `*.pem`, `~/.aws/` …), `/tmp`, or the shell's start directory, without duplicates. It is ShellGate's own setting, so ssh_config-synced connections can have it too.
+
+Order of a decision: shell-policy *deny* → the grant's "every command needs approval" → a temporary approval of this exact command → the shell-policy result. A command that cannot be parsed asks. Interactive-mode requests are not command text and use the 交互模式申请 default in the settings.
+
+Inside a whitelist directory, sensitive files, sudo, remote/container commands and deletes with dynamic arguments (`rm -rf "$X"`) still go through their categories. Every operation and path of a command is judged on its own (`cat README.md > ~/.bashrc` asks), and `cd` inside the command is followed (`cd /etc && rm -f passwd` asks). Relative paths are resolved against the directory the shell hook reported; while it is unknown (a command still running, a line typed by the human, sh/dash without the hook) relative paths are never auto-allowed. The **测试命令** box on the policy page judges a command for a chosen connection and directory and shows the operations found and the rules that matched.
+
+Upgrading from the regexp rule chain: the former rules (seeded and custom) are removed on the first start; only temporary approvals remain, and the old "default command action" setting is replaced by the default rule. Note that the default rule starts as 询问 and nothing is whitelisted, so until whitelist directories are set most commands ask.
+
+This is a policy gate, not a sandbox: it judges what a command says, statically. Shell functions or aliases defined earlier in the session, `CDPATH` and programs that act on files they were not given on the command line are outside what it can see.
 
 ## Agent interfaces
 
@@ -92,7 +108,7 @@ After the shell starts, ShellGate types one POSIX line that defines a hook print
 ## Development
 
 ```bash
-make test          # go vet + unit tests (term parser/ring, policy)
+make test          # go vet + unit tests (term parser/ring, policy); needs ../shell_permission
 make server        # binaries only
 scripts/smoke.sh   # end-to-end: real bash session, CLI, SSH ingress, MCP, approvals, takeover, sensitive mode,
                    # plus upstream SSH (throwaway sshd), ssh_config auto-sync and ProxyJump when sshd is installed
@@ -100,7 +116,7 @@ scripts/dev.sh start|stop|log   # throwaway instance on :18090 / :18222, data in
 cd web && npm run dev            # UI on :5173 proxied to :8080 (or SHELLGATE_DEV_API)
 ```
 
-Data layout: `data/shellgate.db` (config, grants, rules, op history, audit), `data/master.key` (credential encryption key, 0600), `data/known_hosts`, `data/ssh_host_ed25519_key`. Terminal output lives in memory only and is not persisted.
+Data layout: `data/shellgate.db` (config, grants, command policy and temporary approvals, op history, audit), `data/master.key` (credential encryption key, 0600), `data/known_hosts`, `data/ssh_host_ed25519_key`. Terminal output lives in memory only and is not persisted.
 
 ## Not in this version
 

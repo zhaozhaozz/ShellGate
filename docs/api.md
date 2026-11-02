@@ -133,14 +133,21 @@ Client → server:
 - `POST /api/grants/{id}/revoke` → `Grant` (pending ops of that grant are cancelled)
 - `DELETE /api/grants/{id}` (revoked/expired only)
 
-### Policy
+### Command policy
 
-- `GET /api/policy/rules` → `Rule[]` ordered
-- `POST /api/policy/rules` `{order, enabled, agent, session_id, kind, pattern, action, reason}` → `Rule`
-- `PUT /api/policy/rules/{id}` same → `Rule`
-- `DELETE /api/policy/rules/{id}`
-- `POST /api/policy/test` `{command, agent?, session_id?, kind?}` → `Decision` (dry run)
-- `GET /api/settings` → `Settings` ; `PUT /api/settings` → `Settings`
+Commands are judged by shell-policy (see README "Command policy"). Changes apply to the next submission.
+
+- `GET /api/policy` → `{rule_file, custom, default_rule_file, categories: [{action, label, hint, defined, effect, file_effect, rules}], load_error?, updated_at?}` — `rule_file` is the text in force (the built-in default unless `custom`); each category is a named action of the rule file, `effect` is the simple setting (or the file's own effect), `defined: false` when the rule file has no such action; `load_error` reports a saved rule file that no longer compiles (the built-in default is used).
+- `PUT /api/policy/categories` `{"categories": {"ask_privilege": "deny", "default": "allow", ...}}` → same view. Values `allow | ask | deny`; categories the rule file does not define are rejected. Setting a deny/ask category to `allow` stops it asking or denying (the other rules still decide); `default` applies to commands no rule decided.
+- `PUT /api/policy/rule-file` `{"rule_file": "<YAML>"}` → same view; `400 invalid` with the reason when the file does not parse or validate (unknown keys, match fields or operators, bad regex, undefined action). Saving the built-in text clears the customization.
+- `DELETE /api/policy/rule-file` → same view (back to the built-in default).
+- `GET /api/policy/connections/{id}` → `ConnectionPolicy` `{connection_id, writable_dirs, sensitive_paths, start_dir?, home?, updated_at?}` for a connection id, or `adhoc` for ad-hoc local shells. `start_dir` / `home` are what the last shell of that connection reported.
+- `PUT /api/policy/connections/{id}` `{writable_dirs, sensitive_paths}` → `ConnectionPolicy`. Directories must be absolute or start with `~/` (expanded with the session's HOME); sensitive paths are prefixes or globs (`~/.aws/`, `*.key`); duplicates are dropped.
+- `POST /api/policy/test` `{command, connection_id?, cwd?, home?, kind?, agent?}` → `{decision: Decision, result?: {effect, action, rule_id?, reason, risk_score, tags, steps: [{command, rule_id, mode, action, effect, reason, partial}], operations: [{type, target, paths: [{raw, absolute, scope, writable, sensitive}]}]}, env: {cwd, home, writable_dirs, sensitive_paths}}` — dry run as an agent submission on a session of that connection starting in `cwd` (empty = unknown).
+- `GET /api/policy/rules` → temporary approvals (`Rule[]`: agent, session, kind, anchored `pattern` of the exact command, `expires_at`); `DELETE /api/policy/rules/{id}` revokes one.
+- `GET /api/settings` → `Settings` `{default_interact_action, max_interactive_seconds, audit_retention_days, output_buffer_bytes, op_output_max_bytes}` ; `PUT /api/settings` → `Settings`
+
+`Decision` (on every `Op`): `{action, reason, source: "policy" | "default" | "grant" | "approval", rule_id?, category?, cwd?}` — `category` is the shell-policy action that decided (e.g. `ask_privilege`, `default`), `cwd` the directory relative paths were resolved against (absent when unknown).
 
 ### Audit
 
@@ -148,7 +155,7 @@ Client → server:
 
 ### Events `GET /api/events` (SSE, cookie auth)
 
-`event: change` / `data: {"kind":"session|op|grant|rule|connection|key","id":"...","session_id":"..."}`.
+`event: change` / `data: {"kind":"session|op|grant|rule|connection|key|policy","id":"...","session_id":"..."}`.
 Clients refetch the affected list. A `ping` comment is sent every 20s.
 
 ## Agent API (`Authorization: Bearer sg_...`)

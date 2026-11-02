@@ -32,6 +32,9 @@ sgsh exec --marker suffix 'ls'            # inside `sudo -s`, nested ssh or dock
 
 Rules:
 - Every command is reviewed. It may run at once, wait for the human (`waiting for human approval`), or be denied with a reason. Do not resubmit a denied command; explain or ask.
+- Review is by what the command does, not by its text: reads, writes and deletes inside the directories the human whitelisted run at once; writes elsewhere, `sudo`, network access, `ssh` / `docker exec`, package installs and reading secrets (`.env`, keys) usually wait for approval; destructive commands and `python -c` / `node -e` are usually denied. The op's `decision.category` says which category applied.
+- Relative paths are judged against the shell's current directory, which is only known while the prompt is idle. Submit one command at a time and wait for it; queueing a second command behind a running one makes its relative paths unknown, so it is not auto-allowed and may wait for approval. Prefer `cd dir && cmd` over `cd dir; cmd` (if the cd fails, `;` would still run the command elsewhere, so it is not auto-allowed).
+- Changing `PATH`, aliases, traps or defining shell functions needs approval; plain `cd`, `pwd`, `echo` and `export FOO=bar` do not.
 - Multi-line scripts are rejected: use `bash -c '...'`, a heredoc via `printf`, or write a file first.
 - Exit codes: the command's own status; `126` denied; `125` cancelled or unknown; `124` still running after `--wait` (use `sgsh wait <op>` or `sgsh output --follow`); `75` the human has control or sensitive mode is on (wait, then retry, or ask for help); `77` your grant was revoked or expired (stop).
 - **`unknown` means unknown.** If the session dropped or the timeout hit, check state before repeating anything with side effects.
