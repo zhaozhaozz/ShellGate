@@ -112,7 +112,7 @@ make test          # go vet + unit tests (term parser/ring, policy); needs ../sh
 make server        # binaries only
 scripts/smoke.sh   # end-to-end: real bash session, CLI, SSH ingress, MCP, approvals, takeover, sensitive mode,
                    # plus upstream SSH (throwaway sshd), ssh_config auto-sync and ProxyJump when sshd is installed
-scripts/dev.sh start|stop|log   # throwaway instance on :18090 / :18222, data in temp/dev, password devpass
+scripts/dev.sh start|stop|log   # throwaway instance on :18090 / :18222 (all interfaces; BIND=127.0.0.1 to restrict), data in temp/dev, password devpass
 cd web && npm run dev            # UI on :5173 proxied to :8080 (or SHELLGATE_DEV_API)
 ```
 

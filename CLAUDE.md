@@ -16,7 +16,7 @@ Shared shell sessions for humans and AI agents (Go backend + React/xterm UI). Re
 
 ## Workflow on this machine
 
-- The local instance runs via `scripts/dev.sh` on http://127.0.0.1:18090 (SSH ingress 18222, data in `temp/dev`, password `devpass` unless `SHELLGATE_PASSWORD` is set).
+- The local instance runs via `scripts/dev.sh` on port 18090 of every interface (SSH ingress 18222, data in `temp/dev`, password `devpass` unless `SHELLGATE_PASSWORD` is set; `BIND=127.0.0.1` keeps it local). Agent tickets carry the host's primary address (`PUBLIC_HOST` overrides it).
 - After every change set that builds and passes tests, commit it and restart the local instance without being asked: `scripts/ship.sh "<commit message>"` runs vet/tests/UI build, builds the binaries, commits all changes (refusing binaries and runtime data), then restarts the instance. Add `--smoke` to run `scripts/smoke.sh` first when session, service, policy or SSH code changed.
 - Commit messages describe the change in plain engineering terms only.
 
@@ -25,5 +25,5 @@ Shared shell sessions for humans and AI agents (Go backend + React/xterm UI). Re
 - `make test` runs `go vet` and unit tests (`internal/term`, `internal/policy`).
 - `make web` builds the UI into `internal/webembed/dist` (embedded via `go:embed`; rebuild the Go binary afterwards). `make server` builds `bin/shellgate` and `bin/sgsh`.
 - `scripts/smoke.sh` is the end-to-end test against a real local bash session (CLI, SSH ingress, MCP, approvals, takeover, sensitive mode). Run it after any change to session, service or policy.
-- `scripts/dev.sh start|stop|restart|log` runs a throwaway instance on 127.0.0.1:18090 (SSH 18222) with data in `temp/dev` and password `devpass`. Port 18080 on this machine is taken by Jenkins.
+- `scripts/dev.sh start|stop|restart|log` runs a throwaway instance on :18090 (SSH :18222, all interfaces) with data in `temp/dev` and password `devpass`. Port 18080 on this machine is taken by Jenkins.
 - Do not `pkill -f shellgate` from an agent shell: the pattern matches the shell itself. Use `scripts/dev.sh stop`.
