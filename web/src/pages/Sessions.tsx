@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { del, get, post } from "../api";
 import { Badge, ControllerBadge, ModeBadge, SessionStateBadge } from "../components/Bits";
 import { ConnectFlow, credentialNeeded } from "../components/ConnectFlow";
+import { useConfirm } from "../components/Confirm";
 import { ConnectionDialog } from "../components/ConnectionDialog";
 import { ConnectionPolicyDialog } from "../components/ConnectionPolicyEditor";
 import { basename } from "../components/KeyDialogs";
@@ -37,6 +38,7 @@ function writeExpanded(id: string, on: boolean) {
 export function Sessions() {
   const nav = useNavigate();
   const toast = useToast();
+  const confirm = useConfirm();
   const [sessions, setSessions] = useState<Session[]>([]);
   const [conns, setConns] = useState<Connection[]>([]);
   const [connsLoaded, setConnsLoaded] = useState(false);
@@ -98,11 +100,11 @@ export function Sessions() {
   };
 
   const removeConn = async (c: Connection) => {
-    if (!confirm(`删除连接「${c.name}」？已保存的凭据会一起删除。`)) return;
+    if (!(await confirm({ title: `删除连接「${c.name}」？`, body: "已保存的凭据、这个连接的白名单目录和敏感路径会一起删除；它的会话记录保留在「其他会话」里。", confirmLabel: "删除", danger: true }))) return;
     try { await del(`/api/connections/${encodeURIComponent(c.id)}`); toast("已删除"); load(); } catch (e) { toast(errMsg(e), "err"); }
   };
   const terminate = async (s: Session) => {
-    if (!confirm(`终止会话「${s.name}」？Shell 会被结束，授权随之失效。`)) return;
+    if (!(await confirm({ title: `终止会话「${s.name}」？`, body: "Shell 会被结束，这个会话上的授权随之失效。", confirmLabel: "终止会话", danger: true }))) return;
     try { await post(`/api/sessions/${encodeURIComponent(s.id)}/terminate`); toast("会话已终止"); load(); } catch (e) { toast(errMsg(e), "err"); }
   };
   const keyName = (id: string) => keys.find((k) => k.id === id)?.name ?? id.slice(0, 12);

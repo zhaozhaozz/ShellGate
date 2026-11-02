@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { del, get, loadMeta, post, put } from "../api";
 import { Badge, Empty } from "../components/Bits";
+import { useConfirm } from "../components/Confirm";
 import { Modal } from "../components/Modal";
 import { useToast } from "../components/Toast";
 import { useEvents } from "../events";
@@ -78,6 +79,7 @@ function ServiceInfo() {
 
 function Proxies() {
   const toast = useToast();
+  const confirm = useConfirm();
   const [list, setList] = useState<Proxy[]>([]);
   const [editing, setEditing] = useState<Proxy | "new" | null>(null);
   const [testing, setTesting] = useState<Proxy | null>(null);
@@ -90,7 +92,7 @@ function Proxies() {
     catch (e) { toast(errMsg(e), "err"); }
   };
   const remove = async (p: Proxy) => {
-    if (!confirm(`删除代理「${p.name}」？${p.is_default ? "它是默认代理，跟随默认的连接之后会直连。" : ""}`)) return;
+    if (!(await confirm({ title: `删除代理「${p.name}」？`, body: p.is_default ? "它是默认代理，选「默认」的连接之后会直连。" : undefined, confirmLabel: "删除", danger: true }))) return;
     try { await del(`/api/proxies/${encodeURIComponent(p.id)}`); toast("已删除"); load(); } catch (e) { toast(errMsg(e), "err"); }
   };
 

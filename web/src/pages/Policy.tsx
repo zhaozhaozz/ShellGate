@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { del, get, post, put } from "../api";
 import { ActionBadge, ActionPicker, Badge, Empty, Tabs } from "../components/Bits";
+import { useConfirm } from "../components/Confirm";
 import { useToast } from "../components/Toast";
 import { useEvents } from "../events";
 import { categoryLabel } from "../policy";
@@ -93,6 +94,7 @@ function CategoryRow({ c, busy, onSet }: { c: PolicyView["categories"][number]; 
 
 function RuleFile({ view, onView }: { view: PolicyView; onView: (v: PolicyView) => void }) {
   const toast = useToast();
+  const confirm = useConfirm();
   const [text, setText] = useState(view.rule_file);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -103,7 +105,7 @@ function RuleFile({ view, onView }: { view: PolicyView; onView: (v: PolicyView) 
     try { onView(await put<PolicyView>("/api/policy/rule-file", { rule_file: text })); toast("规则文件已保存，下一条命令起生效"); } catch (x) { setErr(errMsg(x)); } finally { setBusy(false); }
   };
   const reset = async () => {
-    if (!confirm("恢复为内置默认规则文件？当前自定义内容会被丢弃。")) return;
+    if (!(await confirm({ title: "恢复为内置默认规则文件？", body: "当前自定义的规则文件会被丢弃，简单设置里的选择保留。", confirmLabel: "恢复默认", danger: true }))) return;
     setBusy(true); setErr("");
     try { onView(await del<PolicyView>("/api/policy/rule-file")); toast("已恢复内置默认"); } catch (x) { setErr(errMsg(x)); } finally { setBusy(false); }
   };

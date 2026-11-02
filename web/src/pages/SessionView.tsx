@@ -4,6 +4,7 @@ import { del, get, patch, post } from "../api";
 import { ApprovalCard } from "../components/ApprovalCard";
 import { Badge, Empty, SessionStateBadge } from "../components/Bits";
 import { ConnectFlow, credentialNeeded } from "../components/ConnectFlow";
+import { useConfirm } from "../components/Confirm";
 import { ConnectionPolicyDialog, policyPath } from "../components/ConnectionPolicyEditor";
 import { ControlPanel } from "../components/ControlPanel";
 import { GrantEditor } from "../components/GrantEditor";
@@ -28,6 +29,7 @@ export function SessionView() {
   const { id = "" } = useParams();
   const nav = useNavigate();
   const toast = useToast();
+  const confirm = useConfirm();
   const [session, setSession] = useState<Session | null>(null);
   const [ops, setOps] = useState<Op[]>([]);
   const [grants, setGrants] = useState<Grant[]>([]);
@@ -66,7 +68,7 @@ export function SessionView() {
     try { setSession(await post<Session>(`/api/sessions/${encodeURIComponent(id)}/control`, { action: "take" })); toast("已接管"); } catch (e) { toast(errMsg(e), "err"); }
   };
   const terminate = async () => {
-    if (!confirm("终止整个会话？Shell 进程将被结束，所有针对该会话的授权失效。")) return;
+    if (!(await confirm({ title: "终止整个会话？", body: "Shell 进程会被结束，这个会话上的所有授权随之失效。", confirmLabel: "终止会话", danger: true }))) return;
     try { setSession(await post<Session>(`/api/sessions/${encodeURIComponent(id)}/terminate`)); toast("会话已终止"); } catch (e) { toast(errMsg(e), "err"); }
   };
   // One-click grant: defaults apply (observe+exec+assist, no expiry); the
@@ -79,11 +81,11 @@ export function SessionView() {
     } catch (e) { toast(errMsg(e), "err"); } finally { setCreating(false); }
   };
   const removeGrant = async (g: Grant) => {
-    if (!confirm("删除这条授权记录？")) return;
+    if (!(await confirm({ title: "删除这条授权记录？", body: "授权已经失效，删除后这条记录不再显示。", confirmLabel: "删除" }))) return;
     try { await del(`/api/grants/${encodeURIComponent(g.id)}`); toast("已删除"); loadGrants(); } catch (e) { toast(errMsg(e), "err"); }
   };
   const revoke = async (g: Grant) => {
-    if (!confirm(`撤销 ${g.agent_name} 的授权？`)) return;
+    if (!(await confirm({ title: `撤销 ${g.agent_name} 的授权？`, body: "Agent 用这个令牌的下一次请求会被拒绝，它尚未执行的请求会被清理。", confirmLabel: "撤销", danger: true }))) return;
     try { await post(`/api/grants/${encodeURIComponent(g.id)}/revoke`); toast("已撤销"); loadGrants(); loadSession(); } catch (e) { toast(errMsg(e), "err"); }
   };
   const saveName = async () => {

@@ -128,6 +128,8 @@ td.mono, th.mono { font-family: var(--mono); font-size: 12.5px; }
 .btn.primary:hover { background: var(--teal-2); }
 .btn.danger { color: var(--red); border-color: #e7b4ad; }
 .btn.danger:hover { background: var(--red-soft); }
+.btn.danger.solid { background: var(--red); border-color: var(--red); color: #fff; }
+.btn.danger.solid:hover { background: #a93226; border-color: #a93226; }
 .btn.sm { padding: 3px 9px; font-size: 12px; }
 .btn.link { border: 0; background: none; color: var(--teal-2); padding: 0; }
 .btn.link:hover { text-decoration: underline; background: none; }
@@ -158,6 +160,8 @@ textarea { font-family: var(--mono); font-size: 12.5px; line-height: 1.45; min-h
 .modal-body { padding: 20px; }
 .modal-foot { padding: 14px 20px; border-top: 1px solid var(--line-2); display: flex; justify-content: flex-end; gap: 8px; }
 .x { background: none; border: 0; font-size: 20px; cursor: pointer; color: var(--muted); line-height: 1; }
+.confirm-body { font-size: 13.5px; color: var(--ink-2); line-height: 1.6; }
+.confirm-body p { margin: 0 0 6px; }
 
 /* ---- the ticket: the one deliberately loud element ---- */
 .ticket { background: var(--ink); color: #fff; border-radius: 10px; padding: 18px 20px; position: relative; margin: 6px 0 12px; }

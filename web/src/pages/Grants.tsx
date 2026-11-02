@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { del, get, post } from "../api";
 import { Empty } from "../components/Bits";
+import { useConfirm } from "../components/Confirm";
 import { GrantEditor } from "../components/GrantEditor";
 import { useToast } from "../components/Toast";
 import { useEvents } from "../events";
@@ -10,6 +11,7 @@ import { errMsg, fmtTime } from "../util";
 
 export function Grants() {
   const toast = useToast();
+  const confirm = useConfirm();
   const [items, setItems] = useState<Grant[] | null>(null);
   const [sessions, setSessions] = useState<Record<string, Session>>({});
   const [err, setErr] = useState("");
@@ -22,11 +24,11 @@ export function Grants() {
   useEvents(["grant", "session"], load);
 
   const revoke = async (g: Grant) => {
-    if (!confirm(`撤销 ${g.agent_name} 对会话的授权？其尚未执行的请求会被清理。`)) return;
+    if (!(await confirm({ title: `撤销 ${g.agent_name} 的授权？`, body: "Agent 用这个令牌的下一次请求会被拒绝，它尚未执行的请求会被清理。", confirmLabel: "撤销", danger: true }))) return;
     try { await post(`/api/grants/${encodeURIComponent(g.id)}/revoke`); toast("已撤销"); load(); } catch (e) { toast(errMsg(e), "err"); }
   };
   const remove = async (g: Grant) => {
-    if (!confirm("删除这条授权记录？")) return;
+    if (!(await confirm({ title: "删除这条授权记录？", body: "授权已经失效，删除后这条记录不再显示。", confirmLabel: "删除" }))) return;
     try { await del(`/api/grants/${encodeURIComponent(g.id)}`); toast("已删除"); load(); } catch (e) { toast(errMsg(e), "err"); }
   };
 

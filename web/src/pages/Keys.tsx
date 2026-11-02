@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { del, get, patch } from "../api";
 import { Badge, Empty } from "../components/Bits";
+import { useConfirm, usePrompt } from "../components/Confirm";
 import { GenerateKeyDialog, ImportKeyDialog, KEY_SOURCE_LABEL, PublicKeyPanel } from "../components/KeyDialogs";
 import { Modal } from "../components/Modal";
 import { useToast } from "../components/Toast";
@@ -9,6 +10,8 @@ import { errMsg, fmtTime } from "../util";
 
 export function Keys() {
   const toast = useToast();
+  const confirm = useConfirm();
+  const prompt = usePrompt();
   const [items, setItems] = useState<KeyPair[] | null>(null);
   const [err, setErr] = useState("");
   const [dialog, setDialog] = useState<"generate" | "file" | "paste" | null>(null);
@@ -18,12 +21,12 @@ export function Keys() {
   useEffect(() => { load(); }, [load]);
 
   const rename = async (k: KeyPair) => {
-    const name = prompt("新的名称", k.name);
-    if (!name || name.trim() === k.name) return;
-    try { await patch(`/api/keys/${encodeURIComponent(k.id)}`, { name: name.trim() }); toast("已重命名"); load(); } catch (e) { toast(errMsg(e), "err"); }
+    const name = await prompt({ title: "重命名密钥对", label: "名称", initial: k.name, confirmLabel: "保存" });
+    if (!name || name === k.name) return;
+    try { await patch(`/api/keys/${encodeURIComponent(k.id)}`, { name }); toast("已重命名"); load(); } catch (e) { toast(errMsg(e), "err"); }
   };
   const remove = async (k: KeyPair) => {
-    if (!confirm(`删除密钥对「${k.name}」？私钥将从本服务中移除，无法恢复。`)) return;
+    if (!(await confirm({ title: `删除密钥对「${k.name}」？`, body: "私钥会从本服务中移除，无法恢复。", confirmLabel: "删除", danger: true }))) return;
     try { await del(`/api/keys/${encodeURIComponent(k.id)}`); toast("已删除"); load(); } catch (e) { toast(errMsg(e), "err"); }
   };
 
