@@ -328,11 +328,13 @@ test("long agent commands wrap and scroll without hiding approval actions", asyn
     await expect.poll(() => page.evaluate(() => {
       const button = document.querySelector<HTMLElement>(".ia-bar .btn.primary");
       const terminal = document.querySelector(".term-wrap");
-      if (!button || !terminal) return false;
+      const screen = document.querySelector(".xterm-screen");
+      if (!button || !terminal || !screen) return false;
+      const bounds = terminal.getBoundingClientRect();
+      if (screen.getBoundingClientRect().width > bounds.width - 8) return false;
       button.scrollIntoView({ block: "nearest" });
       const action = button.getBoundingClientRect();
-      const bounds = terminal.getBoundingClientRect();
-      return action.height > 0 && action.top >= bounds.top && action.bottom <= bounds.bottom;
+      return action.height > 0 && action.top >= bounds.top && action.bottom <= bounds.bottom && action.left >= bounds.left && action.right <= bounds.right && terminal.scrollLeft === 0;
     })).toBe(true);
     await expect(approve).toBeInViewport();
     await expect.poll(async () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1 && document.documentElement.scrollHeight <= innerHeight + 1)).toBe(true);

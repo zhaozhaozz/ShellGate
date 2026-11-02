@@ -298,7 +298,7 @@ td.pattern { max-width: 280px; overflow-wrap: anywhere; }
 }
 
 /* ---- terminal ---- */
-.term-wrap { display: flex; flex-direction: column; min-height: 0; height: 100%; border-radius: var(--radius); overflow: hidden; border: 1px solid var(--line); background: #0d1321; position: relative; }
+.term-wrap { display: flex; flex-direction: column; min-height: 0; height: 100%; border-radius: var(--radius); overflow: clip; border: 1px solid var(--line); background: #0d1321; position: relative; }
 .term-strip { display: flex; flex-shrink: 0; gap: 6px 18px; align-items: center; padding: 5px 12px; font-size: 12px; color: var(--ink-2); background: #eef1f6; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 .term-strip.human { background: var(--amber-soft); }
 .term-strip.agent { background: var(--teal-soft); }

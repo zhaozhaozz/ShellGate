@@ -11,8 +11,8 @@ import { useOpActions } from "./useOpActions";
 // otherwise start a text selection or steal focus.
 export function InlineApprovals({ ops, onChanged }: { ops: Op[]; onChanged: (op: Op) => void }) {
   const ref = useRef<HTMLDivElement>(null);
-  const offset = useRef(0);
-  const [position, setPosition] = useState({ y: 0, height: 0 });
+  const offset = useRef({ x: 0, y: 0 });
+  const [position, setPosition] = useState({ x: 0, y: 0, height: 0, width: 0 });
   // Wrapped commands can reach below the cursor row. Keep the complete widget,
   // including its action buttons, within the terminal instead of clipping it.
   useLayoutEffect(() => {
@@ -23,10 +23,16 @@ export function InlineApprovals({ ops, onChanged }: { ops: Op[]; onChanged: (op:
       const bounds = terminal.getBoundingClientRect();
       const top = bounds.top + (terminal.querySelector(".term-strip")?.getBoundingClientRect().height ?? 0) + 8;
       const height = Math.max(0, bounds.bottom - 8 - top);
-      const naturalTop = el.getBoundingClientRect().top - offset.current;
+      const rect = el.getBoundingClientRect();
+      const naturalTop = rect.top - offset.current.y;
+      const naturalLeft = rect.left - offset.current.x;
+      // xterm refits after a short debounce. Until then, its decoration still
+      // uses the old column grid, so clamp the widget to the actual container.
+      const width = Math.max(0, Math.min(el.parentElement?.clientWidth ?? el.clientWidth, terminal.clientWidth - 16));
+      const x = Math.max(bounds.left + 8 - naturalLeft, Math.min(0, bounds.right - 8 - naturalLeft - width));
       const y = Math.max(top - naturalTop, Math.min(0, bounds.bottom - 8 - naturalTop - Math.min(el.scrollHeight, height)));
-      offset.current = y;
-      setPosition((p) => p.y === y && p.height === height ? p : { y, height });
+      offset.current = { x, y };
+      setPosition((p) => p.x === x && p.y === y && p.height === height && p.width === width ? p : { x, y, height, width });
     };
     const ro = new ResizeObserver(place);
     ro.observe(el);
@@ -37,7 +43,7 @@ export function InlineApprovals({ ops, onChanged }: { ops: Op[]; onChanged: (op:
   }, [ops]);
   return (
     <div className="inline-approvals" ref={ref}
-      style={{ transform: `translateY(${position.y}px)`, maxHeight: position.height || undefined }}
+      style={{ transform: `translate(${position.x}px, ${position.y}px)`, maxHeight: position.height || undefined, width: position.width || undefined }}
       onWheel={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
       {ops.map((op) => <Row key={op.id} op={op} onChanged={onChanged} />)}
     </div>
