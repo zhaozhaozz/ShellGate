@@ -18,9 +18,12 @@ export XDG_CONFIG_HOME=$PWD/$DIR/xdg
 [ -x bin/shellgate ] && [ -x bin/sgsh ] || { echo "build first: make server"; exit 1; }
 # Upstream sshd port and an ssh_config describing it (used by the import checks below).
 UPPORT=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
+# Test proxies (started with the throwaway sshd): SOCKS5 with a password, plain HTTP CONNECT.
+SOCKSPORT=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
+HTTPPORT=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
 ssh-keygen -q -t ed25519 -N '' -f "$DIR/key" -C smoke
 mkdir -p "$DIR/sshcfg.d"
-printf 'Host smoke-up\n  HostName 127.0.0.1\n  Port %s\n\nHost smoke-jump\n  HostName 127.0.0.1\n  Port %s\n  ProxyJump smoke-up\n\nHost smoke-cmd\n  HostName 127.0.0.1\n  ProxyCommand nc %%h %%p\n' "$UPPORT" "$UPPORT" > "$DIR/sshcfg.d/hosts"
+printf 'Host smoke-up\n  HostName 127.0.0.1\n  Port %s\n\nHost smoke-jump\n  HostName 127.0.0.1\n  Port %s\n  ProxyJump smoke-up\n\nHost smoke-proxy\n  HostName 127.0.0.1\n  Port %s\n  ProxyCommand nc -X connect -x 127.0.0.1:%s %%h %%p\n\nHost smoke-cmd\n  HostName 127.0.0.1\n  ProxyCommand nc %%h %%p\n' "$UPPORT" "$UPPORT" "$UPPORT" "$HTTPPORT" > "$DIR/sshcfg.d/hosts"
 printf 'Include %s/sshcfg.d/*\n\nHost *\n  User %s\n  IdentityFile %s/key\n' "$PWD/$DIR" "${USER:-test}" "$PWD/$DIR" > "$DIR/ssh_config"
 SHELLGATE_LISTEN=127.0.0.1:$PORT SHELLGATE_SSH_LISTEN=127.0.0.1:$SSHPORT SHELLGATE_DATA_DIR=$DIR/data SHELLGATE_SSH_CONFIG=$PWD/$DIR/ssh_config \
 SHELLGATE_PASSWORD=smokepass SHELLGATE_PUBLIC_URL=$B ./bin/shellgate serve >"$DIR/server.log" 2>&1 &
@@ -160,9 +163,6 @@ if command -v sshd >/dev/null || [ -x /usr/sbin/sshd ]; then
   ssh-keygen -q -t ed25519 -N '' -f "$SD/hostkey"; cp "$DIR/key.pub" "$SD/authorized_keys"
   printf 'Port %s\nListenAddress 127.0.0.1\nHostKey %s/hostkey\nPidFile %s/sshd.pid\nAuthorizedKeysFile %s/authorized_keys\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\nLogLevel ERROR\n' "$UPPORT" "$SD" "$SD" "$SD" > "$SD/sshd_config"
   "$SSHD" -f "$SD/sshd_config"; sleep 0.5
-  # Test proxies for the proxy checks below (SOCKS5 with a password, plain HTTP CONNECT).
-  SOCKSPORT=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
-  HTTPPORT=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
   python3 scripts/testproxy.py socks5 "$SOCKSPORT" "$DIR/socks.log" alice:s3cret & SOCKSPID=$!
   python3 scripts/testproxy.py http "$HTTPPORT" "$DIR/http.log" & HTTPPID=$!
   trap 'kill $PID $(cat "$SD/sshd.pid" 2>/dev/null) $SOCKSPID $HTTPPID 2>/dev/null || true' EXIT
@@ -230,11 +230,15 @@ if command -v sshd >/dev/null || [ -x /usr/sbin/sshd ]; then
 
   # ssh_config auto-sync: Include + Host * defaults + identity file + ProxyJump + unsupported ProxyCommand
   L=$(human "$B/api/ssh-config/hosts")
-  check "ssh_config hosts listed" "$(echo "$L" | jq "[h['alias'] for h in d['hosts']]")" "['smoke-up', 'smoke-jump', 'smoke-cmd']"
+  check "ssh_config hosts listed" "$(echo "$L" | jq "[h['alias'] for h in d['hosts']]")" "['smoke-up', 'smoke-jump', 'smoke-proxy', 'smoke-cmd']"
+  check "proxy ProxyCommand recognized" "$(echo "$L" | jq "[(h['importable'], h.get('proxy')) for h in d['hosts'] if h['alias']=='smoke-proxy'][0]")" "(True, 'http://127.0.0.1:$HTTPPORT')"
   check "ssh_config defaults and identity resolved" "$(echo "$L" | jq "[(h['user'],h['port'],h['identity_file'].endswith('/key')) for h in d['hosts'] if h['alias']=='smoke-up'][0]")" "('${USER:-test}', $UPPORT, True)"
   check "ProxyCommand host not synced" "$(echo "$L" | jq "[(h['importable'], bool(h.get('connection_id'))) for h in d['hosts'] if h['alias']=='smoke-cmd'][0]")" "(False, False)"
   CL=$(human "$B/api/connections")
-  check "hosts synced at startup" "$(echo "$CL" | jq "sorted(c['name'] for c in d if (c.get('ssh') or {}).get('alias'))")" "['smoke-jump', 'smoke-up']"
+  check "hosts synced at startup" "$(echo "$CL" | jq "sorted(c['name'] for c in d if (c.get('ssh') or {}).get('alias'))")" "['smoke-jump', 'smoke-proxy', 'smoke-up']"
+  check "synced host keeps the proxy" "$(echo "$CL" | jq "[c['ssh'].get('proxy') for c in d if c['name']=='smoke-proxy'][0]")" "http://127.0.0.1:$HTTPPORT"
+  check "open synced host through its proxy" "$(human -d '{"name":"up-sync-proxy"}' "$B/api/connections/$(echo "$CL" | jq "[c['id'] for c in d if c['name']=='smoke-proxy'][0]")/sessions" | jq "(d.get('session') or {}).get('state')")" running
+  check "synced proxy carried the connection" "$(grep -c "127.0.0.1:$UPPORT" "$DIR/http.log")" 2
   check "synced connection uses key file" "$(echo "$CL" | jq "[(c['ssh']['auth_method'], c['ssh']['identity_file'].endswith('/key'), c['ssh']['alias']) for c in d if c['name']=='smoke-up'][0]")" "('key', True, 'smoke-up')"
   UPC=$(echo "$CL" | jq "[c['id'] for c in d if c['name']=='smoke-up'][0]")
   JC=$(echo "$CL" | jq "[c['id'] for c in d if c['name']=='smoke-jump'][0]")
@@ -249,7 +253,7 @@ if command -v sshd >/dev/null || [ -x /usr/sbin/sshd ]; then
   # edit the config: change smoke-up's user, drop smoke-jump -> explicit sync reconciles (the watcher does the same within seconds)
   printf 'Host smoke-up\n  HostName 127.0.0.1\n  Port %s\n  User someone\n' "$UPPORT" > "$DIR/sshcfg.d/hosts"
   SY=$(human -d '{}' "$B/api/ssh-config/sync")
-  check "sync updates changed host" "$(echo "$SY" | jq "(d['updated'], d['removed'])")" "(['smoke-up'], ['smoke-jump'])"
+  check "sync updates changed host" "$(echo "$SY" | jq "(d['updated'], sorted(d['removed']))")" "(['smoke-up'], ['smoke-jump', 'smoke-proxy'])"
   check "updated connection keeps id, new user" "$(human "$B/api/connections" | jq "[(c['id']=='$UPC', c['ssh']['user']) for c in d if c['name']=='smoke-up'][0]")" "(True, 'someone')"
   check "removed host connection is gone" "$(human "$B/api/connections" | jq "len([c for c in d if c['name']=='smoke-jump'])")" 0
   kill "$(cat "$SD/sshd.pid")"; rm -f "$SD/hostkey" "$SD/hostkey.pub"; ssh-keygen -q -t ed25519 -N '' -f "$SD/hostkey"; "$SSHD" -f "$SD/sshd_config"; sleep 0.5

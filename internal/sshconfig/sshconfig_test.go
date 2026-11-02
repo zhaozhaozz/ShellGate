@@ -122,3 +122,52 @@ func TestSplitLineQuotesAndEquals(t *testing.T) {
 		t.Fatalf("%q %v", k, v)
 	}
 }
+
+func TestProxyFromCommand(t *testing.T) {
+	cases := map[string]string{
+		"nc -X 5 -x 127.0.0.1:1080 %h %p":                   "socks5://127.0.0.1:1080",
+		"nc -x proxy.local %h %p":                           "socks5://proxy.local:1080",
+		"/usr/bin/nc -X connect -x proxy:8080 %h %p":        "http://proxy:8080",
+		"exec nc -Xconnect -xproxy -P bob %h %p":            "http://bob@proxy:3128",
+		"ncat --proxy proxy:1080 --proxy-type socks5 %h %p": "socks5://proxy:1080",
+		"ncat --proxy=proxy --proxy-auth=alice %h %p":       "http://alice@proxy:3128",
+		"connect -S alice@socks.local:1081 %h %p":           "socks5://alice@socks.local:1081",
+		"connect-proxy -H proxy.corp %h %p":                 "http://proxy.corp:3128",
+		"corkscrew proxy.corp 8080 %h %p":                   "http://proxy.corp:8080",
+		"nc -X 5 -x '[::1]:1080' %h %p":                     "socks5://[::1]:1080",
+	}
+	for cmd, want := range cases {
+		got, ok := ProxyFromCommand(cmd)
+		if !ok || got != want {
+			t.Errorf("ProxyFromCommand(%q) = %q, %v; want %q", cmd, got, ok, want)
+		}
+	}
+	for _, cmd := range []string{
+		"nc %h %p",                                 // no proxy
+		"nc -X 4 -x proxy:1080 %h %p",              // SOCKS4
+		"nc -X 5 -x proxy:1080 -w 10 %h %p",        // extra option
+		"ncat --proxy p:1 --proxy-auth u:pw %h %p", // password in the file
+		"ssh -W %h:%p bastion",
+		"socat - PROXY:proxy:%h:%p,proxyport=8080",
+		"nc -X 5 -x proxy:1080 10.0.0.1 22",
+	} {
+		if got, ok := ProxyFromCommand(cmd); ok {
+			t.Errorf("ProxyFromCommand(%q) = %q, want unsupported", cmd, got)
+		}
+	}
+}
+
+func TestResolveProxyCommand(t *testing.T) {
+	dir := t.TempDir()
+	cfg := write(t, dir, "config", "Host behind\n  HostName 10.0.0.5\n  ProxyCommand nc -X 5 -x 127.0.0.1:1080 %h %p\n\nHost odd\n  HostName 10.0.0.6\n  ProxyCommand socat - TCP:%h:%p\n")
+	c, err := Load(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h := c.Resolve("behind"); h.Proxy != "socks5://127.0.0.1:1080" {
+		t.Fatalf("behind: proxy = %q", h.Proxy)
+	}
+	if h := c.Resolve("odd"); h.Proxy != "" || h.ProxyCommand == "" {
+		t.Fatalf("odd: %+v", h)
+	}
+}

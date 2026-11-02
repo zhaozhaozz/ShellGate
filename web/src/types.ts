@@ -66,6 +66,7 @@ export interface SSHConfigHost {
   identity_file?: string; // first existing identity file
   proxy_jump?: string;
   proxy_command?: string;
+  proxy?: string;         // HTTP / SOCKS5 proxy recognized in proxy_command
   source?: string;
   connection_id?: string; // set when already imported
   importable: boolean;

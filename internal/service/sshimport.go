@@ -56,9 +56,12 @@ func (s *Service) ListSSHConfigHosts() (SSHConfigListing, error) {
 		h := SSHConfigHost{Host: cfg.Resolve(alias), Importable: true}
 		h.IdentityFile = h.ExistingIdentityFile()
 		h.ConnectionID = byAlias[alias]
-		if h.ProxyCommand != "" {
+		if h.ProxyCommand != "" && h.Proxy == "" {
 			h.Importable = false
-			h.Reason = "ProxyCommand 不受支持"
+			h.Reason = "ProxyCommand 不受支持（只识别经 HTTP / SOCKS5 代理转发的写法：nc -X 5|connect -x、ncat --proxy、connect -S|-H、corkscrew）"
+		} else if h.Proxy != "" && h.ProxyJump != "" {
+			h.Importable = false
+			h.Reason = "同时设置了 ProxyJump 和 ProxyCommand"
 		} else if h.HostName == "" {
 			h.Importable = false
 			h.Reason = "缺少 HostName"
@@ -107,7 +110,7 @@ func (s *Service) SyncSSHConfig() (SyncResult, error) {
 			continue
 		}
 		wanted[h.Alias] = true
-		sc := &model.SSHConfig{Host: h.HostName, Port: h.Port, User: h.User, IdentityFile: h.IdentityFile, ProxyJump: h.ProxyJump, Alias: h.Alias, AuthMethod: "password"}
+		sc := &model.SSHConfig{Host: h.HostName, Port: h.Port, User: h.User, IdentityFile: h.IdentityFile, ProxyJump: h.ProxyJump, Proxy: h.Proxy, Alias: h.Alias, AuthMethod: "password"}
 		if sc.IdentityFile != "" {
 			sc.AuthMethod = "key"
 		} else if len(h.IdentityFiles) > 0 {
@@ -117,7 +120,7 @@ func (s *Service) SyncSSHConfig() (SyncResult, error) {
 		c, found := existing[h.Alias]
 		if found {
 			o := c.SSH
-			if o.Host == sc.Host && o.Port == sc.Port && o.User == sc.User && o.IdentityFile == sc.IdentityFile && o.ProxyJump == sc.ProxyJump && o.AuthMethod == sc.AuthMethod && c.Name == h.Alias {
+			if o.Host == sc.Host && o.Port == sc.Port && o.User == sc.User && o.IdentityFile == sc.IdentityFile && o.ProxyJump == sc.ProxyJump && o.Proxy == sc.Proxy && o.AuthMethod == sc.AuthMethod && c.Name == h.Alias {
 				continue
 			}
 			sc.HostKey = o.HostKey
@@ -132,7 +135,7 @@ func (s *Service) SyncSSHConfig() (SyncResult, error) {
 			res.Errors[h.Alias] = err.Error()
 			continue
 		}
-		s.Audit(model.AuditEvent{Type: "connection.sync", Agent: "system", Detail: map[string]any{"id": c.ID, "alias": h.Alias, "target": fmt.Sprintf("%s@%s:%d", sc.User, sc.Host, sc.Port), "proxy_jump": sc.ProxyJump, "updated": found}})
+		s.Audit(model.AuditEvent{Type: "connection.sync", Agent: "system", Detail: map[string]any{"id": c.ID, "alias": h.Alias, "target": fmt.Sprintf("%s@%s:%d", sc.User, sc.Host, sc.Port), "proxy_jump": sc.ProxyJump, "proxy": sc.Proxy, "updated": found}})
 		s.publish(Event{Kind: "connection", ID: c.ID})
 	}
 	for alias, c := range existing {

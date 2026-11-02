@@ -2,7 +2,8 @@
 // hosts defined there can be imported as ShellGate connections. It implements
 // the subset of ssh_config(5) that matters for connecting: Host patterns
 // (wildcards and negation), Include, first-obtained-value-wins semantics,
-// HostName/User/Port/IdentityFile/ProxyJump and the common %-tokens.
+// HostName/User/Port/IdentityFile/ProxyJump, ProxyCommand when it only relays
+// through an HTTP / SOCKS5 proxy, and the common %-tokens.
 // Match blocks are skipped; the file is never modified.
 package sshconfig
 
@@ -23,7 +24,8 @@ type Host struct {
 	User          string   `json:"user"`
 	IdentityFiles []string `json:"identity_files,omitempty"` // expanded paths, in config order
 	ProxyJump     string   `json:"proxy_jump,omitempty"`
-	ProxyCommand  string   `json:"proxy_command,omitempty"` // not supported by ShellGate; shown so the user knows
+	ProxyCommand  string   `json:"proxy_command,omitempty"` // shown so the user knows; only proxy relays are supported
+	Proxy         string   `json:"proxy,omitempty"`         // HTTP / SOCKS5 proxy recognized in ProxyCommand (see ProxyFromCommand)
 	Source        string   `json:"source"`                  // file the Host block came from
 }
 
@@ -234,6 +236,9 @@ func (c *Config) Resolve(alias string) Host {
 	}
 	if strings.EqualFold(h.ProxyCommand, "none") {
 		h.ProxyCommand = ""
+	}
+	if h.ProxyCommand != "" {
+		h.Proxy, _ = ProxyFromCommand(h.ProxyCommand)
 	}
 	var files []string
 	for _, f := range h.IdentityFiles {

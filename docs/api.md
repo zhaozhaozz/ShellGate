@@ -64,11 +64,13 @@ The service mirrors the importable hosts of its user's ssh_config (`SHELLGATE_SS
 connections: at startup and within a few seconds of any change to the file or its `Include`s, one connection per concrete
 `Host` alias is created or refreshed (name = alias, `ssh.alias` set, `auth_method` = `key` when an identity file is configured),
 and alias-bound connections whose Host disappeared are removed. Saved credentials and accepted host keys survive refreshes.
-Hosts using `ProxyCommand` are skipped. Synced connections cannot be deleted through the API (409) and only their credential
-can be edited; the target is owned by ssh_config.
+A `ProxyCommand` that only relays through an HTTP / SOCKS5 proxy (`nc -X 5|connect -x`, `ncat --proxy`, `connect -S|-H`,
+`corkscrew`, ending in `%h %p`) becomes `ssh.proxy` (`proxy` in the listing); hosts with any other `ProxyCommand`, or with both
+`ProxyJump` and `ProxyCommand`, are skipped. Synced connections cannot be deleted through the API (409) and only their credential
+and proxy password can be edited; the target and proxy are owned by ssh_config.
 
 - `GET /api/ssh-config/hosts` → `{"path", "exists", "hosts": [{alias, hostname, port, user, identity_files, identity_file,
-  proxy_jump, proxy_command, source, connection_id, importable, reason}]}` — the resolved view of the file.
+  proxy_jump, proxy_command, proxy, source, connection_id, importable, reason}]}` — the resolved view of the file.
 - `POST /api/ssh-config/sync` → `{"path", "added": [alias], "updated": [alias], "removed": [alias], "errors": {alias: reason}, "synced_at"}` — force a reconciliation now.
 
 ### Opening a session (connect flow with in-app authentication)
