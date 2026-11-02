@@ -4,16 +4,12 @@ import { get, post } from "../api";
 import { useEvents } from "../events";
 import type { Op } from "../types";
 
-// [path, Chinese label (primary), English name (secondary)]
-const NAV = [
-  ["/sessions", "会话", "Sessions"],
-  ["/keys", "密钥", "Keys"],
-  ["/approvals", "待审批", "Approvals"],
-  ["/grants", "授权", "Grants"],
-  ["/policy", "策略", "Policy"],
-  ["/audit", "审计", "Audit"],
-  ["/settings", "设置", "Settings"],
-] as const;
+// Navigation groups; each item is [path, Chinese label (primary), English name (secondary)].
+const NAV: { group: string; items: [string, string, string][] }[] = [
+  { group: "工作", items: [["/sessions", "会话", "Sessions"], ["/approvals", "待审批", "Approvals"]] },
+  { group: "访问控制", items: [["/grants", "授权", "Grants"], ["/policy", "策略", "Policy"], ["/keys", "密钥", "Keys"]] },
+  { group: "系统", items: [["/audit", "审计", "Audit"], ["/settings", "设置", "Settings"]] },
+];
 
 export function Logo({ size = 26 }: { size?: number }) {
   return (
@@ -35,11 +31,16 @@ export function Layout({ version, onLogout }: { version: string; onLogout: () =>
       <aside className="sidebar">
         <div className="brand"><Logo /><span>ShellGate<small>Shared shell sessions for humans and agents</small></span></div>
         <nav className="nav">
-          {NAV.map(([to, zh, en]) => (
-            <NavLink key={to} to={to}>
-              <span className="zh">{zh}</span><span className="en">{en}</span>
-              {to === "/approvals" && pending > 0 && <span className="nav-badge">{pending}</span>}
-            </NavLink>
+          {NAV.map(({ group, items }) => (
+            <div className="nav-group" key={group}>
+              <div className="nav-title">{group}</div>
+              {items.map(([to, zh, en]) => (
+                <NavLink key={to} to={to}>
+                  <span className="zh">{zh}</span><span className="en">{en}</span>
+                  {to === "/approvals" && pending > 0 && <span className="nav-badge">{pending}</span>}
+                </NavLink>
+              ))}
+            </div>
           ))}
         </nav>
         <div className="sidebar-foot">
