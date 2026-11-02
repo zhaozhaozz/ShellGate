@@ -17,6 +17,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/self/shellgate/internal/model"
+	"github.com/self/shellgate/internal/secret"
 )
 
 var ErrNotFound = errors.New("not found")
@@ -59,6 +60,9 @@ CREATE TABLE IF NOT EXISTS rules (
   session_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT '', pattern TEXT NOT NULL DEFAULT '',
   action TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', expires_at TEXT, source TEXT NOT NULL DEFAULT 'policy',
   created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS proxies (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL, password BLOB, is_default INTEGER NOT NULL DEFAULT 0,
+  source TEXT NOT NULL DEFAULT 'user', created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS connection_policies (
   id TEXT PRIMARY KEY, config TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ops (
@@ -82,20 +86,57 @@ CREATE INDEX IF NOT EXISTS audit_session ON audit(session_id, ts);
 	if err != nil {
 		return err
 	}
-	return s.addColumn("connections", "proxy_credential", "BLOB")
+	return s.migrateConnectionProxies()
 }
 
-// addColumn adds a column to an existing table unless it is already there
-// (SQLite has no ADD COLUMN IF NOT EXISTS).
-func (s *Store) addColumn(table, column, decl string) error {
+// migrateConnectionProxies turns the per-connection proxy URLs of an earlier
+// version (config $.ssh.proxy plus a sealed proxy_credential column) into
+// global proxies referenced by $.ssh.proxy_id, then drops the column. The
+// sealed password moves as is (same master key).
+func (s *Store) migrateConnectionProxies() error {
 	var n int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name=?`, table, column).Scan(&n); err != nil {
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('connections') WHERE name='proxy_credential'`).Scan(&n); err != nil || n == 0 {
 		return err
 	}
-	if n > 0 {
-		return nil
+	rows, err := s.db.Query(`SELECT id, json_extract(config,'$.ssh.proxy'), proxy_credential FROM connections
+		WHERE coalesce(json_extract(config,'$.ssh.proxy'),'') != ''`)
+	if err != nil {
+		return err
 	}
-	_, err := s.db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + column + ` ` + decl)
+	type legacy struct {
+		id, url string
+		pw      []byte
+	}
+	var list []legacy
+	for rows.Next() {
+		var l legacy
+		if err := rows.Scan(&l.id, &l.url, &l.pw); err != nil {
+			rows.Close()
+			return err
+		}
+		list = append(list, l)
+	}
+	rows.Close()
+	for _, l := range list {
+		p, err := s.FindProxyByURL(l.url)
+		if errors.Is(err, ErrNotFound) {
+			now := time.Now()
+			p = model.Proxy{ID: secret.RandomID("prx_"), Name: l.url, URL: l.url, Source: "user", CreatedAt: now, UpdatedAt: now}
+			err = s.PutProxy(p)
+		}
+		if err != nil {
+			return err
+		}
+		if len(l.pw) > 0 && !p.HasPassword {
+			if err := s.SetProxyPassword(p.ID, l.pw); err != nil {
+				return err
+			}
+		}
+		if _, err := s.db.Exec(`UPDATE connections SET config=json_set(json_remove(config,'$.ssh.proxy'),'$.ssh.proxy_id',?) WHERE id=?`, p.ID, l.id); err != nil {
+			return err
+		}
+	}
+	_, err = s.db.Exec(`ALTER TABLE connections DROP COLUMN proxy_credential`)
 	return err
 }
 
@@ -316,7 +357,7 @@ type connConfig struct {
 }
 
 func (s *Store) ListConnections() ([]model.Connection, error) {
-	rows, err := s.db.Query(`SELECT id,name,kind,config,credential IS NOT NULL,proxy_credential IS NOT NULL,created_at,updated_at FROM connections ORDER BY name`)
+	rows, err := s.db.Query(`SELECT id,name,kind,config,credential IS NOT NULL,created_at,updated_at FROM connections ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -338,7 +379,7 @@ func scanConn(r scanner) (model.Connection, error) {
 	var c model.Connection
 	var cfg, created, updated string
 	var hasCred bool
-	if err := r.Scan(&c.ID, &c.Name, &c.Kind, &cfg, &hasCred, &c.HasProxyPassword, &created, &updated); err != nil {
+	if err := r.Scan(&c.ID, &c.Name, &c.Kind, &cfg, &hasCred, &created, &updated); err != nil {
 		return c, err
 	}
 	var cc connConfig
@@ -350,7 +391,7 @@ func scanConn(r scanner) (model.Connection, error) {
 }
 
 func (s *Store) GetConnection(id string) (model.Connection, error) {
-	row := s.db.QueryRow(`SELECT id,name,kind,config,credential IS NOT NULL,proxy_credential IS NOT NULL,created_at,updated_at FROM connections WHERE id=?`, id)
+	row := s.db.QueryRow(`SELECT id,name,kind,config,credential IS NOT NULL,created_at,updated_at FROM connections WHERE id=?`, id)
 	c, err := scanConn(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return c, ErrNotFound
@@ -390,20 +431,106 @@ func (s *Store) GetCredential(id string) ([]byte, error) {
 	return b, err
 }
 
-// GetProxyCredential returns the sealed proxy password of a connection.
-func (s *Store) GetProxyCredential(id string) ([]byte, error) {
+// ---- proxies ----
+
+const proxyCols = `id,name,url,password IS NOT NULL,is_default,source,created_at,updated_at,
+	(SELECT COUNT(*) FROM connections WHERE json_extract(config,'$.ssh.proxy_id') = proxies.id)`
+
+func scanProxy(r scanner) (model.Proxy, error) {
+	var p model.Proxy
+	var created, updated string
+	err := r.Scan(&p.ID, &p.Name, &p.URL, &p.HasPassword, &p.IsDefault, &p.Source, &created, &updated, &p.UsedBy)
+	p.CreatedAt, p.UpdatedAt = mustTS(created), mustTS(updated)
+	return p, err
+}
+
+func (s *Store) ListProxies() ([]model.Proxy, error) {
+	rows, err := s.db.Query(`SELECT ` + proxyCols + ` FROM proxies ORDER BY is_default DESC, name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []model.Proxy{}
+	for rows.Next() {
+		p, err := scanProxy(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetProxy(id string) (model.Proxy, error) {
+	p, err := scanProxy(s.db.QueryRow(`SELECT `+proxyCols+` FROM proxies WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, ErrNotFound
+	}
+	return p, err
+}
+
+// DefaultProxy returns the default proxy, or ErrNotFound when there is none.
+func (s *Store) DefaultProxy() (model.Proxy, error) {
+	p, err := scanProxy(s.db.QueryRow(`SELECT ` + proxyCols + ` FROM proxies WHERE is_default=1 LIMIT 1`))
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, ErrNotFound
+	}
+	return p, err
+}
+
+// FindProxyByURL returns a proxy with exactly this (password-free) URL.
+func (s *Store) FindProxyByURL(url string) (model.Proxy, error) {
+	p, err := scanProxy(s.db.QueryRow(`SELECT `+proxyCols+` FROM proxies WHERE url=? ORDER BY created_at LIMIT 1`, url))
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, ErrNotFound
+	}
+	return p, err
+}
+
+// PutProxy inserts or updates a proxy's name, URL and source; the password
+// and the default flag have their own setters.
+func (s *Store) PutProxy(p model.Proxy) error {
+	_, err := s.db.Exec(`INSERT INTO proxies(id,name,url,source,created_at,updated_at) VALUES(?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET name=excluded.name, url=excluded.url, updated_at=excluded.updated_at`,
+		p.ID, p.Name, p.URL, p.Source, ts(p.CreatedAt), ts(time.Now()))
+	return err
+}
+
+// SetProxyPassword stores (or, with an empty value, clears) the sealed password.
+func (s *Store) SetProxyPassword(id string, sealed []byte) error {
+	_, err := s.db.Exec(`UPDATE proxies SET password=? WHERE id=?`, nilIfEmpty(sealed), id)
+	return err
+}
+
+func (s *Store) GetProxyPassword(id string) ([]byte, error) {
 	var b []byte
-	err := s.db.QueryRow(`SELECT proxy_credential FROM connections WHERE id=?`, id).Scan(&b)
+	err := s.db.QueryRow(`SELECT password FROM proxies WHERE id=?`, id).Scan(&b)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	return b, err
 }
 
-// SetProxyCredential stores (or, with an empty value, clears) the sealed
-// proxy password of a connection.
-func (s *Store) SetProxyCredential(id string, sealed []byte) error {
-	_, err := s.db.Exec(`UPDATE connections SET proxy_credential=? WHERE id=?`, nilIfEmpty(sealed), id)
+// SetDefaultProxy makes id the only default proxy; an empty id clears it.
+func (s *Store) SetDefaultProxy(id string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE proxies SET is_default=0 WHERE is_default=1`); err != nil {
+		return err
+	}
+	if id != "" {
+		if _, err := tx.Exec(`UPDATE proxies SET is_default=1 WHERE id=?`, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) DeleteProxy(id string) error {
+	_, err := s.db.Exec(`DELETE FROM proxies WHERE id=?`, id)
 	return err
 }
 

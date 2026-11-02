@@ -23,16 +23,24 @@ Types are defined in `internal/model/model.go`; the JSON tags there are the wire
 - `GET /api/connections` → `Connection[]`
 - `POST /api/connections` body: `{name, kind, local?, ssh?, credential?: {password, private_key, passphrase}, save_credential: bool}` → `Connection`
 - `PUT /api/connections/{id}` same body (credential omitted = keep; `clear_credential: true` removes) → `Connection`
-  - Both bodies also take `proxy_password` (sets the proxy password; omitted = keep) and `clear_proxy_password: true`. A password written into `ssh.proxy` (`socks5://user:pass@host:port`) is moved into this sealed field; the stored URL never carries it. `Connection.has_proxy_password` tells whether one is saved. The duplicate endpoint copies the source's proxy password together with `copy_credential`.
 - `DELETE /api/connections/{id}`
 - `POST /api/connections/{id}/duplicate` body: the create body plus `copy_credential: bool` → `Connection` (201). Creates a new connection from the edited copy; with `copy_credential` and no new credential in the body, the source's saved credential is copied server-side. `ssh.alias` and `ssh.host_key` are never carried over, so a copy of a synced host is an ordinary editable connection.
 
-`SSHConfig` fields: `host, port, user, auth_method ("password"|"key"), host_key, identity_file, key_id, proxy_jump, proxy, alias`.
-`proxy` is an HTTP CONNECT or SOCKS5 proxy for the first hop (the target, or the first `proxy_jump` host):
-`socks5://`, `socks5h://` (the proxy resolves the host name), `http://` or `https://`, with an optional user and a required port.
+`SSHConfig` fields: `host, port, user, auth_method ("password"|"key"), host_key, identity_file, key_id, proxy_jump, proxy_id, proxy_from_config, alias`.
+`proxy_id` picks the proxy for the first hop (the target, or the first `proxy_jump` host): empty = the default proxy (direct when
+there is none), `"direct"` = no proxy, otherwise a proxy id (400 when it does not exist). `proxy_from_config` is set by the
+ssh_config sync when the proxy comes from the host's `ProxyCommand`; such a choice cannot be changed through the API.
 `identity_file` is a private-key path on the ShellGate host, read at connect time (never returned); when set, no credential
 prompt is needed to open a session. `proxy_jump` is an ssh_config ProxyJump spec (`[user@]host[:port][,...]`) whose hosts are
 resolved through ssh_config at connect time. `alias` marks connections imported from ssh_config.
+
+### Proxies (global)
+
+- `GET /api/proxies` → `Proxy[]` `{id, name, url, has_password, is_default, source: "user"|"ssh_config", used_by, created_at, updated_at}` — `url` never carries a password; `used_by` counts connections that pick the proxy explicitly.
+- `POST /api/proxies` `{name?, url, password?, is_default?}` → `Proxy` (201). `url` is `socks5://`, `socks5h://` (the proxy resolves the target name), `http://` or `https://` `[user@]host:port`; a password written into it (`user:pass@`) is moved to the sealed password. `name` defaults to `host:port`.
+- `PUT /api/proxies/{id}` `{name?, url, password?, clear_password?, is_default?}` → `Proxy` (password omitted = keep). `is_default: true` makes it the only default; `false` clears it if it was the default.
+- `DELETE /api/proxies/{id}` → 204; `409 in_use` while connections pick it explicitly. Deleting the default leaves connections that follow the default going direct.
+- `POST /api/proxies/{id}/test` `{target: "host:port"}` → `{ok, target, error?, elapsed_ms}` — opens and closes a tunnel to `target` through the proxy.
 
 ### Key pairs (managed by ShellGate)
 
@@ -65,9 +73,10 @@ connections: at startup and within a few seconds of any change to the file or it
 `Host` alias is created or refreshed (name = alias, `ssh.alias` set, `auth_method` = `key` when an identity file is configured),
 and alias-bound connections whose Host disappeared are removed. Saved credentials and accepted host keys survive refreshes.
 A `ProxyCommand` that only relays through an HTTP / SOCKS5 proxy (`nc -X 5|connect -x`, `ncat --proxy`, `connect -S|-H`,
-`corkscrew`, ending in `%h %p`) becomes `ssh.proxy` (`proxy` in the listing); hosts with any other `ProxyCommand`, or with both
-`ProxyJump` and `ProxyCommand`, are skipped. Synced connections cannot be deleted through the API (409) and only their credential
-and proxy password can be edited; the target and proxy are owned by ssh_config.
+`corkscrew`, ending in `%h %p`) is mapped to a global proxy with that URL (an existing one, or a new one with `source: "ssh_config"`)
+and set as the connection's `proxy_id` with `proxy_from_config`; hosts with any other `ProxyCommand`, or with both `ProxyJump` and
+`ProxyCommand`, are skipped. Synced connections cannot be deleted through the API (409); only their credential, managed key and
+(when the file sets no proxy) proxy choice can be edited; the target is owned by ssh_config.
 
 - `GET /api/ssh-config/hosts` → `{"path", "exists", "hosts": [{alias, hostname, port, user, identity_files, identity_file,
   proxy_jump, proxy_command, proxy, source, connection_id, importable, reason}]}` — the resolved view of the file.
@@ -160,7 +169,7 @@ Commands are judged by shell-policy (see README "Command policy"). Changes apply
 
 ### Events `GET /api/events` (SSE, cookie auth)
 
-`event: change` / `data: {"kind":"session|op|grant|rule|connection|key|policy","id":"...","session_id":"..."}`.
+`event: change` / `data: {"kind":"session|op|grant|rule|connection|key|policy|proxy","id":"...","session_id":"..."}`.
 Clients refetch the affected list. A `ping` comment is sent every 20s.
 
 ## Agent API (`Authorization: Bearer sg_...`)

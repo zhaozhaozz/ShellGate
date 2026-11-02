@@ -110,7 +110,7 @@ func (s *Service) SyncSSHConfig() (SyncResult, error) {
 			continue
 		}
 		wanted[h.Alias] = true
-		sc := &model.SSHConfig{Host: h.HostName, Port: h.Port, User: h.User, IdentityFile: h.IdentityFile, ProxyJump: h.ProxyJump, Proxy: h.Proxy, Alias: h.Alias, AuthMethod: "password"}
+		sc := &model.SSHConfig{Host: h.HostName, Port: h.Port, User: h.User, IdentityFile: h.IdentityFile, ProxyJump: h.ProxyJump, Alias: h.Alias, AuthMethod: "password"}
 		if sc.IdentityFile != "" {
 			sc.AuthMethod = "key"
 		} else if len(h.IdentityFiles) > 0 {
@@ -118,9 +118,23 @@ func (s *Service) SyncSSHConfig() (SyncResult, error) {
 			sc.AuthMethod = "key"
 		}
 		c, found := existing[h.Alias]
+		// A proxy in the file's ProxyCommand becomes (or reuses) a global
+		// proxy and is owned by the file; without one, the proxy choice made
+		// in ShellGate is kept.
+		if h.Proxy != "" {
+			pid, err := s.configProxy(h.Proxy, h.Alias)
+			if err != nil {
+				res.Errors[h.Alias] = err.Error()
+				continue
+			}
+			sc.ProxyID, sc.ProxyFromConfig = pid, true
+		} else if found && !c.SSH.ProxyFromConfig {
+			sc.ProxyID = c.SSH.ProxyID
+		}
 		if found {
 			o := c.SSH
-			if o.Host == sc.Host && o.Port == sc.Port && o.User == sc.User && o.IdentityFile == sc.IdentityFile && o.ProxyJump == sc.ProxyJump && o.Proxy == sc.Proxy && o.AuthMethod == sc.AuthMethod && c.Name == h.Alias {
+			if o.Host == sc.Host && o.Port == sc.Port && o.User == sc.User && o.IdentityFile == sc.IdentityFile && o.ProxyJump == sc.ProxyJump &&
+				o.ProxyID == sc.ProxyID && o.ProxyFromConfig == sc.ProxyFromConfig && o.AuthMethod == sc.AuthMethod && c.Name == h.Alias {
 				continue
 			}
 			sc.HostKey = o.HostKey
@@ -135,7 +149,7 @@ func (s *Service) SyncSSHConfig() (SyncResult, error) {
 			res.Errors[h.Alias] = err.Error()
 			continue
 		}
-		s.Audit(model.AuditEvent{Type: "connection.sync", Agent: "system", Detail: map[string]any{"id": c.ID, "alias": h.Alias, "target": fmt.Sprintf("%s@%s:%d", sc.User, sc.Host, sc.Port), "proxy_jump": sc.ProxyJump, "proxy": sc.Proxy, "updated": found}})
+		s.Audit(model.AuditEvent{Type: "connection.sync", Agent: "system", Detail: map[string]any{"id": c.ID, "alias": h.Alias, "target": fmt.Sprintf("%s@%s:%d", sc.User, sc.Host, sc.Port), "proxy_jump": sc.ProxyJump, "proxy": h.Proxy, "updated": found}})
 		s.publish(Event{Kind: "connection", ID: c.ID})
 	}
 	for alias, c := range existing {

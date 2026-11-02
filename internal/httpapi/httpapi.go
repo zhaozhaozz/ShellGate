@@ -98,6 +98,11 @@ func New(svc *service.Service, mcpHandler http.Handler, static fs.FS, logger *sl
 	human.HandleFunc("PATCH /grants/{id}", a.updateGrant)
 	human.HandleFunc("POST /grants/{id}/revoke", a.revokeGrant)
 	human.HandleFunc("DELETE /grants/{id}", a.deleteGrant)
+	human.HandleFunc("GET /proxies", a.listProxies)
+	human.HandleFunc("POST /proxies", a.createProxy)
+	human.HandleFunc("PUT /proxies/{id}", a.updateProxy)
+	human.HandleFunc("DELETE /proxies/{id}", a.deleteProxy)
+	human.HandleFunc("POST /proxies/{id}/test", a.testProxy)
 	human.HandleFunc("GET /policy", a.getPolicy)
 	human.HandleFunc("PUT /policy/categories", a.putCategories)
 	human.HandleFunc("PUT /policy/rule-file", a.putRuleFile)
@@ -859,6 +864,69 @@ func (a *API) testPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := a.svc.TestPolicy(in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, out)
+}
+
+// ---- proxies ----
+
+func (a *API) listProxies(w http.ResponseWriter, r *http.Request) {
+	out, err := a.svc.ListProxies()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, out)
+}
+
+func (a *API) createProxy(w http.ResponseWriter, r *http.Request) {
+	var in service.ProxyInput
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	out, err := a.svc.CreateProxy(in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 201, out)
+}
+
+func (a *API) updateProxy(w http.ResponseWriter, r *http.Request) {
+	var in service.ProxyInput
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	out, err := a.svc.UpdateProxy(r.PathValue("id"), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, out)
+}
+
+func (a *API) deleteProxy(w http.ResponseWriter, r *http.Request) {
+	if err := a.svc.DeleteProxy(r.PathValue("id")); err != nil {
+		writeErr(w, err)
+		return
+	}
+	w.WriteHeader(204)
+}
+
+func (a *API) testProxy(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Target string `json:"target"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	out, err := a.svc.TestProxy(r.PathValue("id"), in.Target)
 	if err != nil {
 		writeErr(w, err)
 		return

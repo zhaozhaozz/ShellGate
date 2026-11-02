@@ -10,7 +10,7 @@ import { Modal } from "../components/Modal";
 import { SSHConfigStrip } from "../components/SSHConfigStrip";
 import { useToast } from "../components/Toast";
 import { useEvents } from "../events";
-import type { Connection, ConnectResult, Credential, KeyPair, Session } from "../types";
+import type { ConnectResult, Connection, Credential, KeyPair, Proxy, Session } from "../types";
 import { errMsg, fmtTime, parseEnvLines } from "../util";
 
 // Ids of the two synthetic groups: ad-hoc local shells and sessions whose
@@ -40,6 +40,7 @@ export function Sessions() {
   const [sessions, setSessions] = useState<Session[]>([]);
   const [conns, setConns] = useState<Connection[]>([]);
   const [keys, setKeys] = useState<KeyPair[]>([]);
+  const [proxies, setProxies] = useState<Proxy[]>([]);
   const [showAll, setShowAll] = useState(false);
   const [err, setErr] = useState("");
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -54,9 +55,10 @@ export function Sessions() {
     get<Session[]>(`/api/sessions${showAll ? "?all=1" : ""}`).then(setSessions).catch((e) => setErr(errMsg(e)));
     get<Connection[]>("/api/connections").then(setConns).catch((e) => setErr(errMsg(e)));
     get<KeyPair[]>("/api/keys").then(setKeys).catch(() => {});
+    get<Proxy[]>("/api/proxies").then(setProxies).catch(() => {});
   }, [showAll]);
   useEffect(() => { load(); }, [load]);
-  useEvents(["session", "connection", "grant", "op"], load);
+  useEvents(["session", "connection", "grant", "op", "proxy"], load);
 
   // Group sessions under their connection; local shells without a saved
   // connection form the first group, orphans (deleted connection) the last.
@@ -139,7 +141,7 @@ export function Sessions() {
                   <td>{c ? (c.kind === "ssh" ? <Badge tone="teal">SSH</Badge> : <Badge>本地</Badge>) : g.id === LOCAL_ID ? <Badge>本地</Badge> : "-"}</td>
                   <td className="mono">
                     {c ? (c.kind === "ssh" && c.ssh
-                      ? <>{`${c.ssh.user}@${c.ssh.host}:${c.ssh.port}`}{c.ssh.proxy_jump && <> <Badge tone="grey">跳板 {c.ssh.proxy_jump}</Badge></>}{c.ssh.proxy && <> <Badge tone="grey" title={c.ssh.proxy}>代理 {c.ssh.proxy}</Badge></>}</>
+                      ? <>{`${c.ssh.user}@${c.ssh.host}:${c.ssh.port}`}{c.ssh.proxy_jump && <> <Badge tone="grey">跳板 {c.ssh.proxy_jump}</Badge></>}<ProxyBadge id={c.ssh.proxy_id} proxies={proxies} /></>
                       : `${c.local?.shell || "$SHELL"}${c.local?.dir ? `  (${c.local.dir})` : ""}`)
                       : g.id === LOCAL_ID ? "$SHELL @ localhost" : "-"}
                   </td>
@@ -271,4 +273,13 @@ function LocalSessionDialog({ onClose, onCreated }: { onClose: () => void; onCre
       </form>
     </Modal>
   );
+}
+
+// ProxyBadge shows which proxy a connection goes through, if any.
+function ProxyBadge({ id, proxies }: { id?: string; proxies: Proxy[] }) {
+  if (id === "direct") return null;
+  const p = id ? proxies.find((x) => x.id === id) : proxies.find((x) => x.is_default);
+  if (id && !p) return <> <Badge tone="red">代理已删除</Badge></>;
+  if (!p) return null;
+  return <> <Badge tone="grey" title={p.url}>代理 {p.name}{id ? "" : "（默认）"}</Badge></>;
 }

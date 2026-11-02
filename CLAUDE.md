@@ -12,7 +12,8 @@ Shared shell sessions for humans and AI agents (Go backend + React/xterm UI). Re
 - Sensitive-mode output must never enter the ring buffer, op capture, audit or logs. The only path is the human WebSocket sinks.
 - Secrets at rest: grant tokens and the UI password are stored as SHA-256 hashes; SSH credentials are AES-GCM sealed with `data/master.key`.
 - Completion detection is the OSC 133;D marker (`internal/term/marker.go`). Do not add heuristics that guess completion from prompt text.
-- ssh_config hosts are synced automatically (`internal/sshconfig`, `service/sshimport.go`: startup + 5s watcher + `POST /api/ssh-config/sync`). Sync never copies key material: connections reference `identity_file` paths that `term.DialSSH` reads at connect time, and `proxy_jump` hops are resolved through the same config. Alias-bound connections are owned by the file (no delete, credential-only edits). Keep the parser deterministic (no `ssh -G` shell-outs). `ProxyCommand` is only supported when `sshconfig.ProxyFromCommand` recognizes a plain HTTP / SOCKS5 relay; it becomes `ssh.proxy`, dialed by `term.Proxy` for the first hop.
+- ssh_config hosts are synced automatically (`internal/sshconfig`, `service/sshimport.go`: startup + 5s watcher + `POST /api/ssh-config/sync`). Sync never copies key material: connections reference `identity_file` paths that `term.DialSSH` reads at connect time, and `proxy_jump` hops are resolved through the same config. Alias-bound connections are owned by the file (no delete, credential-only edits). Keep the parser deterministic (no `ssh -G` shell-outs). `ProxyCommand` is only supported when `sshconfig.ProxyFromCommand` recognizes a plain HTTP / SOCKS5 relay; it maps to a global proxy (`ssh.proxy_id` + `proxy_from_config`).
+- Proxies are global (`proxies` table, `service/proxies.go`, managed on the Settings page); a connection's `ssh.proxy_id` is empty (follow the default), `direct`, or a proxy id, resolved at connect time by `Service.proxyFor` and dialed by `term.Proxy` for the first hop only. Proxy passwords are sealed like SSH credentials and never returned.
 
 ## Workflow on this machine
 
@@ -22,7 +23,7 @@ Shared shell sessions for humans and AI agents (Go backend + React/xterm UI). Re
 
 ## Commands
 
-- `make test` runs `go vet` and unit tests (`internal/term`, `internal/policy`).
+- `make test` runs `go vet` and the unit tests (`internal/term`, `internal/policy`, `internal/store`, `internal/sshconfig`).
 - `make web` builds the UI into `internal/webembed/dist` (embedded via `go:embed`; rebuild the Go binary afterwards). `make server` builds `bin/shellgate` and `bin/sgsh`.
 - `scripts/smoke.sh` is the end-to-end test against a real local bash session (CLI, SSH ingress, MCP, approvals, takeover, sensitive mode). Run it after any change to session, service or policy.
 - `scripts/dev.sh start|stop|restart|log` runs a throwaway instance on :18090 (SSH :18222, all interfaces) with data in `temp/dev` and password `devpass`. Port 18080 on this machine is taken by Jenkins.

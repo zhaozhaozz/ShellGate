@@ -25,7 +25,8 @@ export interface SSHConfig {
   identity_file?: string; // private-key path on the ShellGate host, read at connect time
   key_id?: string;        // a key pair managed by ShellGate (GET /api/keys)
   proxy_jump?: string;    // ssh_config ProxyJump spec, resolved through ssh_config at connect time
-  proxy?: string;         // socks5:// | socks5h:// | http:// | https:// [user@]host:port for the first hop; password stored sealed
+  proxy_id?: string;      // "" = follow the default proxy, "direct" = no proxy, else a Proxy id
+  proxy_from_config?: boolean; // proxy set by the ssh_config ProxyCommand (read-only)
   alias?: string;         // set when imported from ssh_config
 }
 
@@ -83,10 +84,23 @@ export interface Connection {
   local?: LocalConfig;
   ssh?: SSHConfig;
   has_credential: boolean;
-  has_proxy_password?: boolean;
   created_at: string;
   updated_at: string;
 }
+
+// A global HTTP / SOCKS5 proxy (GET /api/proxies); the password never leaves the server.
+export interface Proxy {
+  id: string;
+  name: string;
+  url: string;          // socks5:// | socks5h:// | http:// | https:// [user@]host:port
+  has_password: boolean;
+  is_default: boolean;
+  source: "user" | "ssh_config";
+  used_by: number;      // connections that pick it explicitly
+  created_at: string;
+  updated_at: string;
+}
+export interface ProxyTestResult { ok: boolean; target: string; error?: string; elapsed_ms: number }
 
 export interface Credential { password?: string; private_key?: string; passphrase?: string }
 
@@ -285,4 +299,4 @@ export interface OutputChunk { data: string; offset: number; gap: boolean }
 export interface OpOutput { data: string; truncated: boolean }
 
 // SSE change event payload.
-export interface ChangeEvent { kind: "session" | "op" | "grant" | "rule" | "connection" | "policy"; id?: string; session_id?: string }
+export interface ChangeEvent { kind: "session" | "op" | "grant" | "rule" | "connection" | "policy" | "proxy"; id?: string; session_id?: string }

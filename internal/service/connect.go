@@ -140,10 +140,6 @@ type ConnectionInput struct {
 	Credential      *model.Credential  `json:"credential,omitempty"`
 	SaveCredential  bool               `json:"save_credential"`
 	ClearCredential bool               `json:"clear_credential"`
-	// ProxyPassword sets the proxy password (always stored sealed, since
-	// every connect needs it); empty keeps the saved one.
-	ProxyPassword      string `json:"proxy_password,omitempty"`
-	ClearProxyPassword bool   `json:"clear_proxy_password"`
 }
 
 func (in *ConnectionInput) validate() error {
@@ -171,20 +167,8 @@ func (in *ConnectionInput) validate() error {
 			}
 		}
 		in.SSH.KeyID = strings.TrimSpace(in.SSH.KeyID)
-		if raw := strings.TrimSpace(in.SSH.Proxy); raw != "" {
-			p, err := term.ParseProxy(raw)
-			if err != nil {
-				return errf(400, "invalid", "%v", err)
-			}
-			// A password typed into the URL is moved to the sealed field;
-			// the stored URL never carries it.
-			if p.Password != "" && in.ProxyPassword == "" {
-				in.ProxyPassword = p.Password
-			}
-			in.SSH.Proxy = p.String()
-		} else {
-			in.SSH.Proxy = ""
-		}
+		in.SSH.ProxyID = strings.TrimSpace(in.SSH.ProxyID)
+		in.SSH.ProxyFromConfig = false // only the ssh_config sync sets it
 	default:
 		return errf(400, "invalid", "kind must be local or ssh")
 	}
@@ -203,7 +187,13 @@ func (s *Service) GetConnection(id string) (model.Connection, error) {
 
 // checkKeyRef verifies that a referenced managed key exists.
 func (s *Service) checkKeyRef(in ConnectionInput) error {
-	if in.SSH == nil || in.SSH.KeyID == "" {
+	if in.SSH == nil {
+		return nil
+	}
+	if err := s.checkProxyRef(in.SSH.ProxyID); err != nil {
+		return err
+	}
+	if in.SSH.KeyID == "" {
 		return nil
 	}
 	if _, err := s.store.GetKey(in.SSH.KeyID); err != nil {
@@ -232,10 +222,7 @@ func (s *Service) CreateConnection(in ConnectionInput) (model.Connection, error)
 	if err := s.store.PutConnection(c, cred); err != nil {
 		return c, err
 	}
-	if err := s.saveProxyPassword(c, in, nil); err != nil {
-		return c, err
-	}
-	s.Audit(model.AuditEvent{Type: "connection.create", Agent: "human", Detail: map[string]any{"id": c.ID, "name": c.Name, "kind": c.Kind, "saved_credential": cred != nil, "proxy": proxyOf(c)}})
+	s.Audit(model.AuditEvent{Type: "connection.create", Agent: "human", Detail: map[string]any{"id": c.ID, "name": c.Name, "kind": c.Kind, "saved_credential": cred != nil, "proxy_id": proxyOf(c)}})
 	s.publish(Event{Kind: "connection", ID: c.ID})
 	return s.GetConnection(c.ID)
 }
@@ -258,7 +245,12 @@ func (s *Service) UpdateConnection(id string, in ConnectionInput) (model.Connect
 			return c, errf(409, "invalid", "该连接由 ssh_config 自动同步，只能修改凭据")
 		}
 		if in.SSH != nil {
-			c.SSH.KeyID = in.SSH.KeyID // the proxy, like the target, comes from the file
+			c.SSH.KeyID = in.SSH.KeyID
+			// A proxy from the file's ProxyCommand stays; otherwise the proxy
+			// choice is ShellGate's own setting and can be changed.
+			if !c.SSH.ProxyFromConfig {
+				c.SSH.ProxyID = in.SSH.ProxyID
+			}
 		}
 	} else {
 		c.Name, c.Kind, c.Local, c.SSH = in.Name, in.Kind, in.Local, in.SSH
@@ -276,10 +268,7 @@ func (s *Service) UpdateConnection(id string, in ConnectionInput) (model.Connect
 	if err := s.store.PutConnection(c, cred); err != nil {
 		return c, err
 	}
-	if err := s.saveProxyPassword(c, in, nil); err != nil {
-		return c, err
-	}
-	s.Audit(model.AuditEvent{Type: "connection.update", Agent: "human", Detail: map[string]any{"id": c.ID, "name": c.Name, "proxy": proxyOf(c)}})
+	s.Audit(model.AuditEvent{Type: "connection.update", Agent: "human", Detail: map[string]any{"id": c.ID, "name": c.Name, "proxy_id": proxyOf(c)}})
 	s.publish(Event{Kind: "connection", ID: c.ID})
 	return s.GetConnection(c.ID)
 }
@@ -322,15 +311,6 @@ func (s *Service) DuplicateConnection(srcID string, in ConnectionInput, copyCred
 	if err := s.store.PutConnection(c, cred); err != nil {
 		return c, err
 	}
-	var srcProxy []byte
-	if copyCredential && src.HasProxyPassword {
-		if srcProxy, err = s.store.GetProxyCredential(src.ID); err != nil {
-			return c, err
-		}
-	}
-	if err := s.saveProxyPassword(c, in, srcProxy); err != nil {
-		return c, err
-	}
 	s.Audit(model.AuditEvent{Type: "connection.copy", Agent: "human", Detail: map[string]any{"id": c.ID, "name": c.Name, "source": src.ID, "copied_credential": cred != nil && !(in.SaveCredential && in.Credential != nil)}})
 	s.publish(Event{Kind: "connection", ID: c.ID})
 	return s.GetConnection(c.ID)
@@ -352,56 +332,12 @@ func (s *Service) DeleteConnection(id string) error {
 	return nil
 }
 
-// saveProxyPassword applies the proxy password of a create / update / copy
-// to the saved connection c: a new password is sealed, clear removes it,
-// otherwise fallback (the copied source's sealed value) or nothing changes.
-// A connection without a proxy keeps no password.
-func (s *Service) saveProxyPassword(c model.Connection, in ConnectionInput, fallback []byte) error {
-	switch {
-	case c.SSH == nil || c.SSH.Proxy == "", in.ClearProxyPassword:
-		return s.store.SetProxyCredential(c.ID, nil)
-	case in.ProxyPassword != "":
-		b, err := s.box.Seal([]byte(in.ProxyPassword))
-		if err != nil {
-			return err
-		}
-		return s.store.SetProxyCredential(c.ID, b)
-	case fallback != nil:
-		return s.store.SetProxyCredential(c.ID, fallback)
-	}
-	return nil
-}
-
-// proxyOf is the proxy URL (without password) for audit records.
+// proxyOf is the connection's proxy choice for audit records.
 func proxyOf(c model.Connection) string {
 	if c.SSH == nil {
 		return ""
 	}
-	return c.SSH.Proxy
-}
-
-// loadProxy returns the connection's proxy with its unsealed password, or
-// nil when it has none.
-func (s *Service) loadProxy(c model.Connection) (*term.Proxy, error) {
-	if c.SSH == nil || c.SSH.Proxy == "" {
-		return nil, nil
-	}
-	p, err := term.ParseProxy(c.SSH.Proxy)
-	if err != nil {
-		return nil, err
-	}
-	if c.HasProxyPassword {
-		b, err := s.store.GetProxyCredential(c.ID)
-		if err != nil {
-			return nil, err
-		}
-		plain, err := s.box.Unseal(b)
-		if err != nil {
-			return nil, fmt.Errorf("decrypt proxy password: %w", err)
-		}
-		p.Password = string(plain)
-	}
-	return p, nil
+	return c.SSH.ProxyID
 }
 
 func (s *Service) sealCredential(c model.Credential) ([]byte, error) {
@@ -610,18 +546,17 @@ func (s *Service) startSSHAttempt(sess *session.Session, c model.Connection, pro
 			a.logf("ProxyJump 解析失败：%v", err)
 		}
 		if err == nil {
-			if opts.Proxy, err = s.loadProxy(c); err != nil {
-				a.logf("代理配置无效：%v", err)
+			var via string
+			if opts.Proxy, via, err = s.proxyFor(c); err != nil {
+				a.logf("代理不可用：%v", err)
 			} else if opts.Proxy != nil {
 				first := "目标"
 				if len(jumps) > 0 {
 					first = "第一个跳板"
 				}
-				auth := ""
-				if opts.Proxy.User != "" {
-					auth = "，带用户名认证"
-				}
-				a.logf("使用代理 %s 连接%s%s", opts.Proxy, first, auth)
+				a.logf("经%s连接%s", via, first)
+			} else if c.SSH.ProxyID == model.ProxyDirect {
+				a.logf("该连接设置为不使用代理")
 			}
 		}
 		var b term.Backend

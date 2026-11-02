@@ -1,0 +1,103 @@
+package store
+
+import (
+	"testing"
+	"time"
+
+	"github.com/self/shellgate/internal/model"
+)
+
+// TestMigrateConnectionProxies upgrades a database that stored the proxy URL
+// on the connection (and its sealed password in proxy_credential).
+func TestMigrateConnectionProxies(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := st.db.Exec(`ALTER TABLE connections ADD COLUMN proxy_credential BLOB`); err != nil {
+		t.Fatal(err)
+	}
+	now := ts(time.Now())
+	for i, id := range []string{"con_a", "con_b", "con_c"} {
+		cfg := `{"ssh":{"host":"h","port":22,"user":"u","proxy":"socks5://alice@127.0.0.1:1080"}}`
+		if id == "con_c" {
+			cfg = `{"ssh":{"host":"h","port":22,"user":"u"}}`
+		}
+		var pw any
+		if i == 0 {
+			pw = []byte("sealed")
+		}
+		if _, err := st.db.Exec(`INSERT INTO connections(id,name,kind,config,proxy_credential,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`, id, id, "ssh", cfg, pw, now, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.migrateConnectionProxies(); err != nil {
+		t.Fatal(err)
+	}
+	ps, err := st.ListProxies()
+	if err != nil || len(ps) != 1 {
+		t.Fatalf("proxies = %+v, %v", ps, err)
+	}
+	p := ps[0]
+	if p.URL != "socks5://alice@127.0.0.1:1080" || !p.HasPassword || p.UsedBy != 2 {
+		t.Fatalf("migrated proxy = %+v", p)
+	}
+	if b, _ := st.GetProxyPassword(p.ID); string(b) != "sealed" {
+		t.Fatalf("password not moved: %q", b)
+	}
+	for _, id := range []string{"con_a", "con_b"} {
+		c, err := st.GetConnection(id)
+		if err != nil || c.SSH.ProxyID != p.ID {
+			t.Fatalf("%s: %+v %v", id, c.SSH, err)
+		}
+		var url any
+		st.db.QueryRow(`SELECT json_extract(config,'$.ssh.proxy') FROM connections WHERE id=?`, id).Scan(&url)
+		if url != nil {
+			t.Fatalf("%s still carries the URL: %v", id, url)
+		}
+	}
+	if c, _ := st.GetConnection("con_c"); c.SSH.ProxyID != "" {
+		t.Fatalf("connection without proxy changed: %+v", c.SSH)
+	}
+	var n int
+	st.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('connections') WHERE name='proxy_credential'`).Scan(&n)
+	if n != 0 {
+		t.Fatal("proxy_credential column should be dropped")
+	}
+	// Running again is a no-op.
+	if err := st.migrateConnectionProxies(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDefaultProxy(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	now := time.Now()
+	for _, id := range []string{"p1", "p2"} {
+		if err := st.PutProxy(model.Proxy{ID: id, Name: id, URL: "http://" + id + ":3128", Source: "user", CreatedAt: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.DefaultProxy(); err != ErrNotFound {
+		t.Fatalf("no default expected, got %v", err)
+	}
+	st.SetDefaultProxy("p1")
+	st.SetDefaultProxy("p2")
+	d, err := st.DefaultProxy()
+	if err != nil || d.ID != "p2" {
+		t.Fatalf("default = %+v %v", d, err)
+	}
+	ps, _ := st.ListProxies()
+	if !ps[0].IsDefault || ps[1].IsDefault {
+		t.Fatalf("only one default: %+v", ps)
+	}
+	st.SetDefaultProxy("")
+	if _, err := st.DefaultProxy(); err != ErrNotFound {
+		t.Fatal("default should be cleared")
+	}
+}

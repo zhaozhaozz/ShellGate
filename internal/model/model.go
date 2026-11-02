@@ -98,15 +98,14 @@ const (
 // Connection is a saved connection configuration. Credentials are stored
 // encrypted and never leave the server; clients only see HasCredential.
 type Connection struct {
-	ID               string       `json:"id"`
-	Name             string       `json:"name"`
-	Kind             SessionKind  `json:"kind"`
-	Local            *LocalConfig `json:"local,omitempty"`
-	SSH              *SSHConfig   `json:"ssh,omitempty"`
-	HasCredential    bool         `json:"has_credential"`
-	HasProxyPassword bool         `json:"has_proxy_password,omitempty"`
-	CreatedAt        time.Time    `json:"created_at"`
-	UpdatedAt        time.Time    `json:"updated_at"`
+	ID            string       `json:"id"`
+	Name          string       `json:"name"`
+	Kind          SessionKind  `json:"kind"`
+	Local         *LocalConfig `json:"local,omitempty"`
+	SSH           *SSHConfig   `json:"ssh,omitempty"`
+	HasCredential bool         `json:"has_credential"`
+	CreatedAt     time.Time    `json:"created_at"`
+	UpdatedAt     time.Time    `json:"updated_at"`
 }
 
 type LocalConfig struct {
@@ -124,13 +123,34 @@ type SSHConfig struct {
 	IdentityFile string `json:"identity_file,omitempty"` // private key path on the ShellGate host, read at connect time (never returned decrypted)
 	KeyID        string `json:"key_id,omitempty"`        // managed key pair (see KeyPair); takes precedence over IdentityFile
 	ProxyJump    string `json:"proxy_jump,omitempty"`    // ssh_config ProxyJump: [user@]host[:port][,...]; hosts are resolved through ssh_config
-	// Proxy is an HTTP / SOCKS5 proxy for the first hop (the target, or the
-	// first ProxyJump host): socks5://, socks5h:// (the proxy resolves the
-	// name), http:// or https://, with an optional user; the password is
-	// stored sealed and reported as Connection.HasProxyPassword.
-	Proxy string `json:"proxy,omitempty"`
-	Alias string `json:"alias,omitempty"` // ssh_config Host alias this connection was imported from
+	// ProxyID picks the global proxy (see Proxy) for the first hop (the
+	// target, or the first ProxyJump host): empty follows the default proxy,
+	// ProxyDirect connects without one, anything else is a proxy id.
+	ProxyID string `json:"proxy_id,omitempty"`
+	// ProxyFromConfig marks a proxy set by the ssh_config ProxyCommand of a
+	// synced host; it is owned by the file and not editable here.
+	ProxyFromConfig bool   `json:"proxy_from_config,omitempty"`
+	Alias           string `json:"alias,omitempty"` // ssh_config Host alias this connection was imported from
 }
+
+// Proxy is a global HTTP CONNECT or SOCKS5 proxy that SSH connections can
+// use for their first hop. At most one is the default, used by connections
+// whose ProxyID is empty. The password is stored sealed and never returned.
+type Proxy struct {
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	URL         string    `json:"url"` // socks5:// | socks5h:// | http:// | https:// [user@]host:port, never with a password
+	HasPassword bool      `json:"has_password"`
+	IsDefault   bool      `json:"is_default"`
+	Source      string    `json:"source"`  // "user" | "ssh_config" (created by the ssh_config sync)
+	UsedBy      int       `json:"used_by"` // connections that pick it explicitly
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+// ProxyDirect as a connection's ProxyID means "no proxy", even when a
+// default proxy exists.
+const ProxyDirect = "direct"
 
 // KeyPair is an SSH key pair managed by ShellGate. The private key (and an
 // optionally saved passphrase) is stored sealed and never returned.

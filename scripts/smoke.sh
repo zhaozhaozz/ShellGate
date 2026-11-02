@@ -188,20 +188,35 @@ if command -v sshd >/dev/null || [ -x /usr/sbin/sshd ]; then
   check "agent exec over upstream ssh" "$(SHELLGATE_URL=$B SHELLGATE_TOKEN=$UTOK $S exec 'echo $SSH_CONNECTION | cut -d" " -f4' 2>/dev/null)" "$UPPORT"
   check "known host reopens without challenge" "$(human -d '{"name":"up2"}' "$B/api/connections/$CID/sessions" | jq "bool(d.get('session')) and not d.get('challenge')")" True
 
-  # proxies: SOCKS5 with a password (moved out of the URL and sealed), HTTP CONNECT, wrong password
+  # proxies are global: a SOCKS5 proxy with a password (moved out of the URL and sealed), an HTTP CONNECT proxy
+  # used as the default; connections pick one, follow the default, or go direct
   KEYJSON=$(python3 -c "import json;print(json.dumps(open('$DIR/key').read()))")
-  PX=$(human -d "{\"name\":\"via-socks\",\"kind\":\"ssh\",\"ssh\":{\"host\":\"127.0.0.1\",\"port\":$UPPORT,\"user\":\"${USER:-test}\",\"auth_method\":\"key\",\"proxy\":\"socks5://alice:s3cret@127.0.0.1:$SOCKSPORT\"},\"credential\":{\"private_key\":$KEYJSON},\"save_credential\":true}" "$B/api/connections")
-  check "proxy password kept out of the URL" "$(echo "$PX" | jq "(d['ssh']['proxy'], d['has_proxy_password'], 's3cret' in json.dumps(d))")" "('socks5://alice@127.0.0.1:$SOCKSPORT', True, False)"
-  RP=$(human -d '{"name":"up-socks"}' "$B/api/connections/$(echo "$PX" | jq "d['id']")/sessions")
-  check "session opens through SOCKS5 proxy" "$(echo "$RP" | jq "(d.get('session') or {}).get('state')")" running
-  check "SOCKS5 proxy carried the connection" "$(grep -c "127.0.0.1:$UPPORT" "$DIR/socks.log")" 1
-  check "session label shows the proxy" "$(echo "$RP" | jq "'proxy 127.0.0.1:$SOCKSPORT' in (d.get('session') or {}).get('target','')")" True
-  HX=$(human -d "{\"name\":\"via-http\",\"kind\":\"ssh\",\"ssh\":{\"host\":\"127.0.0.1\",\"port\":$UPPORT,\"user\":\"${USER:-test}\",\"auth_method\":\"key\",\"proxy\":\"http://127.0.0.1:$HTTPPORT\"},\"credential\":{\"private_key\":$KEYJSON},\"save_credential\":true}" "$B/api/connections")
-  check "session opens through HTTP proxy" "$(human -d '{"name":"up-http"}' "$B/api/connections/$(echo "$HX" | jq "d['id']")/sessions" | jq "(d.get('session') or {}).get('state')")" running
-  check "HTTP proxy carried the connection" "$(grep -c "127.0.0.1:$UPPORT" "$DIR/http.log")" 1
-  WX=$(human -d "{\"name\":\"bad-proxy\",\"kind\":\"ssh\",\"ssh\":{\"host\":\"127.0.0.1\",\"port\":$UPPORT,\"user\":\"x\",\"proxy\":\"socks5://alice:wrong@127.0.0.1:$SOCKSPORT\"}}" "$B/api/connections" | jq "d['id']")
+  conn() { human -d "{\"name\":\"$1\",\"kind\":\"ssh\",\"ssh\":{\"host\":\"127.0.0.1\",\"port\":$UPPORT,\"user\":\"${USER:-test}\",\"auth_method\":\"key\",\"proxy_id\":\"$2\"},\"credential\":{\"private_key\":$KEYJSON},\"save_credential\":true}" "$B/api/connections" | jq "d['id']"; }
+  open_state() { human -d "{\"name\":\"$2\"}" "$B/api/connections/$1/sessions" | jq "(d.get('session') or {}).get('state') or d.get('error')"; }
+  SP=$(human -d "{\"name\":\"socks\",\"url\":\"socks5://alice:s3cret@127.0.0.1:$SOCKSPORT\"}" "$B/api/proxies")
+  check "proxy password kept out of the URL" "$(echo "$SP" | jq "(d['url'], d['has_password'], 's3cret' in json.dumps(d))")" "('socks5://alice@127.0.0.1:$SOCKSPORT', True, False)"
+  SPID=$(echo "$SP" | jq "d['id']")
+  HPID=$(human -d "{\"name\":\"http\",\"url\":\"http://127.0.0.1:$HTTPPORT\"}" "$B/api/proxies" | jq "d['id']")
+  check "proxy test opens a tunnel" "$(human -d "{\"target\":\"127.0.0.1:$UPPORT\"}" "$B/api/proxies/$SPID/test" | jq "d['ok']")" True
+  VS=$(conn via-socks "$SPID")
+  check "session opens through the chosen proxy" "$(open_state "$VS" up-socks)" running
+  check "SOCKS5 proxy carried the connection" "$(grep -c "127.0.0.1:$UPPORT" "$DIR/socks.log")" 2
+  check "session label shows the proxy" "$(human "$B/api/sessions" | jq "any('proxy 127.0.0.1:$SOCKSPORT' in s['target'] for s in d if s['name']=='up-socks')")" True
+  human -X PUT -d "{\"name\":\"http\",\"url\":\"http://127.0.0.1:$HTTPPORT\",\"is_default\":true}" "$B/api/proxies/$HPID" >/dev/null
+  check "one default proxy" "$(human "$B/api/proxies" | jq "[p['name'] for p in d if p['is_default']]")" "['http']"
+  VD=$(conn via-default "")
+  check "connection following the default uses it" "$(open_state "$VD" up-default)" running
+  check "default proxy carried the connection" "$(grep -c "127.0.0.1:$UPPORT" "$DIR/http.log")" 1
+  VX=$(conn direct direct)
+  check "direct connection skips the default" "$(open_state "$VX" up-direct)" running
+  check "direct connection did not use a proxy" "$(grep -c "127.0.0.1:$UPPORT" "$DIR/http.log")" 1
+  human -X PUT -d "{\"name\":\"http\",\"url\":\"http://127.0.0.1:$HTTPPORT\",\"is_default\":false}" "$B/api/proxies/$HPID" >/dev/null
+  check "used proxy cannot be deleted" "$(curl -s -b "$CJ" -X DELETE -o /dev/null -w '%{http_code}' "$B/api/proxies/$SPID")" 409
+  BPID=$(human -d "{\"name\":\"bad\",\"url\":\"socks5://alice:wrong@127.0.0.1:$SOCKSPORT\"}" "$B/api/proxies" | jq "d['id']")
+  WX=$(conn bad-proxy "$BPID")
   check "wrong proxy password fails with a clear error" "$(human -d '{"name":"bad-px"}' "$B/api/connections/$WX/sessions" | jq "(d.get('code'), '用户名或密码' in d.get('error',''))")" "('connect_failed', True)"
-  check "proxy URL is validated" "$(human -d '{"name":"x","kind":"ssh","ssh":{"host":"h","user":"u","proxy":"socks4://h:1080"}}' -o /dev/null -w '%{http_code}' "$B/api/connections")" 400
+  check "proxy URL is validated" "$(human -d '{"name":"x","url":"socks4://h:1080"}' -o /dev/null -w '%{http_code}' "$B/api/proxies")" 400
+  check "unknown proxy id rejected" "$(human -d '{"name":"x","kind":"ssh","ssh":{"host":"h","user":"u","proxy_id":"prx_nope"}}' -o /dev/null -w '%{http_code}' "$B/api/connections")" 400
 
   # copy a connection: the saved credential is copied server-side, alias/host key are not
   DUP=$(human -d "{\"name\":\"upstream-copy\",\"kind\":\"ssh\",\"ssh\":{\"host\":\"127.0.0.1\",\"port\":$UPPORT,\"user\":\"${USER:-test}\",\"auth_method\":\"key\"},\"copy_credential\":true}" "$B/api/connections/$CID/duplicate")
@@ -236,7 +251,8 @@ if command -v sshd >/dev/null || [ -x /usr/sbin/sshd ]; then
   check "ProxyCommand host not synced" "$(echo "$L" | jq "[(h['importable'], bool(h.get('connection_id'))) for h in d['hosts'] if h['alias']=='smoke-cmd'][0]")" "(False, False)"
   CL=$(human "$B/api/connections")
   check "hosts synced at startup" "$(echo "$CL" | jq "sorted(c['name'] for c in d if (c.get('ssh') or {}).get('alias'))")" "['smoke-jump', 'smoke-proxy', 'smoke-up']"
-  check "synced host keeps the proxy" "$(echo "$CL" | jq "[c['ssh'].get('proxy') for c in d if c['name']=='smoke-proxy'][0]")" "http://127.0.0.1:$HTTPPORT"
+  SPXID=$(echo "$CL" | jq "[c['ssh'].get('proxy_id') for c in d if c['name']=='smoke-proxy' and c['ssh'].get('proxy_from_config')][0]")
+  check "synced ProxyCommand becomes a global proxy" "$(human "$B/api/proxies" | jq "[(p['url'], p['source']) for p in d if p['id']=='$SPXID'][0]")" "('http://127.0.0.1:$HTTPPORT', 'ssh_config')"
   check "open synced host through its proxy" "$(human -d '{"name":"up-sync-proxy"}' "$B/api/connections/$(echo "$CL" | jq "[c['id'] for c in d if c['name']=='smoke-proxy'][0]")/sessions" | jq "(d.get('session') or {}).get('state')")" running
   check "synced proxy carried the connection" "$(grep -c "127.0.0.1:$UPPORT" "$DIR/http.log")" 2
   check "synced connection uses key file" "$(echo "$CL" | jq "[(c['ssh']['auth_method'], c['ssh']['identity_file'].endswith('/key'), c['ssh']['alias']) for c in d if c['name']=='smoke-up'][0]")" "('key', True, 'smoke-up')"

@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { ApiError, get, post, put } from "../api";
 import { ConnectionPolicyEditor, useConnectionPolicy } from "./ConnectionPolicyEditor";
 import { KeyBrowserDialog, PublicKeyPanel, basename } from "./KeyDialogs";
 import { Modal } from "./Modal";
 import { useToast } from "./Toast";
-import type { Connection, Credential, KeyBrowseEntry, KeyPair } from "../types";
+import type { Connection, Credential, KeyBrowseEntry, KeyPair, Proxy } from "../types";
 import { envToLines, errMsg, parseEnvLines } from "../util";
 
 // Where the private key for a connection comes from (SSH + key auth).
@@ -29,9 +30,9 @@ export function ConnectionDialog({ conn, copyFrom, onClose, onSaved }: { conn: C
   const [identityFile, setIdentityFile] = useState(src?.ssh?.identity_file ?? "");
   const [keyId, setKeyId] = useState(src?.ssh?.key_id ?? "");
   const [proxyJump, setProxyJump] = useState(src?.ssh?.proxy_jump ?? "");
-  const [proxy, setProxy] = useState(src?.ssh?.proxy ?? "");
-  const [proxyPassword, setProxyPassword] = useState("");
-  const [clearProxyPassword, setClearProxyPassword] = useState(false);
+  const [proxyId, setProxyId] = useState(src?.ssh?.proxy_id ?? "");
+  const [proxies, setProxies] = useState<Proxy[]>([]);
+  const proxyFromConfig = synced && !!conn?.ssh?.proxy_from_config;
   const [password, setPassword] = useState("");
   const [privateKey, setPrivateKey] = useState("");
   const [passphrase, setPassphrase] = useState("");
@@ -53,6 +54,8 @@ export function ConnectionDialog({ conn, copyFrom, onClose, onSaved }: { conn: C
   const [pendingImport, setPendingImport] = useState<KeyBrowseEntry | null>(null); // encrypted file awaiting its passphrase
   const [importPass, setImportPass] = useState("");
   const [keyBusy, setKeyBusy] = useState(false);
+  useEffect(() => { get<Proxy[]>("/api/proxies").then(setProxies).catch(() => {}); }, []);
+  const defaultProxy = proxies.find((p) => p.is_default);
   useEffect(() => {
     get<KeyPair[]>("/api/keys").then((ks) => { setKeys(ks); setKeySource((cur) => cur ?? (ks.length > 0 ? "saved" : "paste")); })
       .catch(() => setKeySource((cur) => cur ?? "paste"));
@@ -99,9 +102,7 @@ export function ConnectionDialog({ conn, copyFrom, onClose, onSaved }: { conn: C
         body.ssh = { host: host.trim(), port: Number(port) || 22, user: user.trim(), auth_method: auth,
           key_id: useKey && keySource === "saved" ? keyId || undefined : undefined,
           identity_file: useKey && keySource === "file" ? identityFile.trim() || undefined : synced ? conn?.ssh?.identity_file : undefined,
-          proxy_jump: proxyJump.trim() || undefined, proxy: proxy.trim() || undefined, alias: conn?.ssh?.alias || undefined };
-        if (proxyPassword) body.proxy_password = proxyPassword;
-        if (clearProxyPassword) body.clear_proxy_password = true;
+          proxy_jump: proxyJump.trim() || undefined, proxy_id: proxyId || undefined, alias: conn?.ssh?.alias || undefined };
         const cred: Credential = {};
         if (auth === "password" && password) cred.password = password;
         if (useKey && privateKey) { cred.private_key = privateKey; if (passphrase) cred.passphrase = passphrase; }
@@ -234,17 +235,17 @@ export function ConnectionDialog({ conn, copyFrom, onClose, onSaved }: { conn: C
               </div>
               <div className="field">
                 <label>代理服务器</label>
-                <input type="text" className="mono" value={proxy} onChange={(e) => setProxy(e.target.value)} placeholder="socks5://127.0.0.1:1080、socks5h://user@proxy:1080、http://proxy:8080" disabled={synced} />
-                <span className="hint">通过 HTTP CONNECT 或 SOCKS5 代理连接{proxyJump.trim() ? "第一个跳板" : "目标主机"}；socks5h:// 由代理解析主机名。{synced ? "代理来自 ssh_config 的 ProxyCommand。" : "留空表示直连。"}</span>
+                <select value={proxyId} onChange={(e) => setProxyId(e.target.value)} disabled={proxyFromConfig}>
+                  <option value="">默认{defaultProxy ? `（当前：${defaultProxy.name}）` : "（当前没有默认代理，直连）"}</option>
+                  <option value="direct">不使用代理</option>
+                  {proxies.map((p) => <option key={p.id} value={p.id}>{p.name} · {p.url}</option>)}
+                  {proxyId && proxyId !== "direct" && !proxies.some((p) => p.id === proxyId) && <option value={proxyId}>{proxyId}（已删除）</option>}
+                </select>
+                <span className="hint">
+                  经 HTTP CONNECT 或 SOCKS5 代理连接{proxyJump.trim() ? "第一个跳板" : "目标主机"}。
+                  {proxyFromConfig ? "由 ssh_config 的 ProxyCommand 决定，不能在这里修改。" : <>代理服务器在 <Link to="/settings" onClick={onClose}>设置</Link> 页统一管理；选「默认」时跟随那里的默认代理。</>}
+                </span>
               </div>
-              {(proxy.trim() || conn?.has_proxy_password) && (
-                <div className="field">
-                  <label>代理密码{conn?.has_proxy_password ? "（留空保持已保存的密码）" : "（可选）"}</label>
-                  <input type="password" value={proxyPassword} onChange={(e) => setProxyPassword(e.target.value)} autoComplete="new-password" disabled={clearProxyPassword} />
-                  <span className="hint">代理地址里需要写上用户名；密码加密保存在服务内，不会通过 API 返回。</span>
-                  {conn?.has_proxy_password && <label className="inline" style={{ fontWeight: 600 }}><input type="checkbox" checked={clearProxyPassword} onChange={(e) => setClearProxyPassword(e.target.checked)} /> 删除已保存的代理密码</label>}
-                </div>
-              )}
               {(auth === "password" || keySource === "paste" || synced) && (
                 <div className="field">
                   <label className="inline" style={{ fontWeight: 600 }}><input type="checkbox" checked={save} onChange={(e) => setSave(e.target.checked)} /> 加密保存凭据在本服务内</label>
