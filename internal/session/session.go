@@ -24,7 +24,6 @@ var (
 	ErrNotInteractive = errors.New("session is not in interactive mode")
 	ErrOpNotFound     = errors.New("operation not found")
 	ErrOpNotPending   = errors.New("operation is not pending")
-	ErrNoNewline      = errors.New("command must be a single line")
 	ErrNoGrant        = errors.New("no active grant to hand control to")
 )
 
@@ -785,10 +784,10 @@ func (s *Session) SubmitExec(o model.Op, decide func(PolicyState) model.Decision
 
 func (s *Session) checkSubmitLocked(o model.Op) error {
 	if o.Kind == model.OpExec {
-		for _, c := range o.Command {
-			if c == '\n' || c == '\r' {
-				return ErrNoNewline
-			}
+		// The text is typed into the line editor: reject anything it or the
+		// shell would rewrite, so what runs is what was judged.
+		if err := term.CheckCommandText(o.Command); err != nil {
+			return err
 		}
 	}
 	if o.Kind != model.OpAssist {

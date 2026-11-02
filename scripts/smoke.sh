@@ -60,6 +60,8 @@ $S exec 'cd /tmp && export SMOKE=1' >/dev/null 2>&1
 check "shared cwd/env" "$($S exec 'pwd; echo $SMOKE' 2>/dev/null | tr '\n' ' ')" "/tmp 1 "
 check "suffix marker" "$($S exec --marker suffix 'echo sfx' 2>/dev/null)" sfx
 check "multi-line rejected" "$($S exec "$(printf 'a\nb')" >/dev/null 2>&1; echo $?)" 1
+check "control characters rejected (Ctrl-U would rewrite the line)" "$($S exec "$(printf 'echo ok\025touch smoke-ctrlu')" >/dev/null 2>&1; echo $?; test -e /tmp/smoke-ctrlu && echo created)" 1
+check "history expansion rejected" "$($S exec 'echo !!' >/dev/null 2>&1; echo $?)" 1
 
 # --- policy: deny, ask+deny, ask+approve once, temp approval
 check "deny rule" "$($S exec 'mkfs.ext4 /dev/sda' >/dev/null 2>&1; echo $?)" 126

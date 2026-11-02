@@ -20,6 +20,7 @@ import (
 	"github.com/self/shellgate/internal/secret"
 	"github.com/self/shellgate/internal/session"
 	"github.com/self/shellgate/internal/store"
+	"github.com/self/shellgate/internal/term"
 )
 
 // Error carries a machine code for the HTTP layer. Fields are merged into
@@ -56,8 +57,12 @@ func mapSessionErr(err error) error {
 		return &Error{Code: "not_found", Status: 404, Message: "操作不存在"}
 	case errors.Is(err, session.ErrOpNotPending):
 		return &Error{Code: "op_not_pending", Status: 409, Message: "操作不处于可处理状态"}
-	case errors.Is(err, session.ErrNoNewline):
+	case errors.Is(err, term.ErrMultiline):
 		return &Error{Code: "invalid", Status: 400, Message: "命令必须是单行；多行脚本请用 bash -c '...' 或先写入文件"}
+	case errors.Is(err, term.ErrControlChar):
+		return &Error{Code: "invalid", Status: 400, Message: "命令里不能有控制字符（Tab、Ctrl-U、ESC 等），终端会把它们当作按键改写命令：" + err.Error()}
+	case errors.Is(err, term.ErrHistoryExpansion):
+		return &Error{Code: "invalid", Status: 400, Message: "命令会触发 shell 的历史展开（如 !!、!-2、!$），实际执行的会是别的命令；请把 ! 放进单引号或写成 \\!：" + err.Error()}
 	case errors.Is(err, session.ErrNoGrant):
 		return &Error{Code: "invalid", Status: 409, Message: "该会话没有有效授权，无法交还给 Agent"}
 	}
