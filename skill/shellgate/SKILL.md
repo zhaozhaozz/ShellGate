@@ -11,7 +11,7 @@ ShellGate gives you **one** real shell session that a human is watching live in 
 
 A ticket looks like:
 
-> 请通过 ShellGate 操作共享终端会话「dev-box」（alice@hidden-host（非真实地址：目标地址、跳板和代理不对 Agent 公开））。允许：观察输出、提交命令、请求人工协助。有效期至 …
+> 请通过 ShellGate 操作共享终端会话「dev-box」（alice@hidden-host（非真实地址））。允许：观察输出、提交命令、请求人工协助。有效期至 …
 > sgsh connect http://host:8080 sg_XXXX
 
 ```bash

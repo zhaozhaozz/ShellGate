@@ -39,9 +39,9 @@ const hiddenHost = "hidden-host"
 // target: it names the login user and says plainly the address is not real.
 func HiddenTarget(user string) string {
 	if user == "" {
-		return hiddenHost + "（非真实地址：目标地址、跳板和代理不对 Agent 公开）"
+		return hiddenHost + "（非真实地址）"
 	}
-	return user + "@" + hiddenHost + "（非真实地址：目标地址、跳板和代理不对 Agent 公开）"
+	return user + "@" + hiddenHost + "（非真实地址）"
 }
 
 // agentView is a session as agents see it. For SSH sessions the target
