@@ -11,6 +11,7 @@ import { Login } from "./pages/Login";
 import { Policy } from "./pages/Policy";
 import { SessionView } from "./pages/SessionView";
 import { Sessions } from "./pages/Sessions";
+import { Settings } from "./pages/Settings";
 
 export function App() {
   const [authed, setAuthed] = useState<boolean | null>(null);
@@ -49,6 +50,7 @@ export function App() {
         <Route path="grants" element={<Grants />} />
         <Route path="policy" element={<Policy />} />
         <Route path="audit" element={<Audit />} />
+        <Route path="settings" element={<Settings />} />
         <Route path="*" element={<Navigate to="/sessions" replace />} />
       </Route>
     </Routes>

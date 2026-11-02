@@ -5,7 +5,7 @@ import { ActionBadge, ActionPicker, Badge, Empty, Tabs } from "../components/Bit
 import { useToast } from "../components/Toast";
 import { useEvents } from "../events";
 import { categoryLabel } from "../policy";
-import type { Action, Connection, ConnectionPolicy, OpKind, PolicyTestResult, PolicyView, Rule, Session, Settings } from "../types";
+import type { Action, Connection, ConnectionPolicy, OpKind, PolicyTestResult, PolicyView, Rule, Session } from "../types";
 import { errMsg, fmtTime } from "../util";
 
 type Tab = "simple" | "file" | "temp";
@@ -70,7 +70,7 @@ function SimpleSettings({ view, onView }: { view: PolicyView; onView: (v: Policy
           按连接分别配置：在 <Link to="/sessions">会话与连接</Link> 页编辑连接（本地临时会话在「本地 Shell」一行），或在会话侧栏的「命令策略」里修改。白名单目录内的读、写、删自动放行；敏感文件、sudo、远程 / 容器内执行、带动态参数的删除仍按上面的类别处理。
         </div>
       </div>
-      <SettingsForm />
+      <p className="note">交互模式申请的默认动作、输出缓冲等其他全局配置在 <Link to="/settings">设置</Link> 页。</p>
     </>
   );
 }
@@ -86,34 +86,6 @@ function CategoryRow({ c, busy, onSet }: { c: PolicyView["categories"][number]; 
       </td>
       <td className="note mono">{c.action}{c.defined && c.file_effect && c.file_effect !== c.effect ? <div>规则文件中为 {c.file_effect}</div> : null}</td>
     </tr>
-  );
-}
-
-function SettingsForm() {
-  const toast = useToast();
-  const [s, setS] = useState<Settings | null>(null);
-  const [busy, setBusy] = useState(false);
-  useEffect(() => { get<Settings>("/api/settings").then(setS).catch(() => {}); }, []);
-  if (!s) return null;
-  const save = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    try { setS(await put<Settings>("/api/settings", s)); toast("已保存"); } catch (x) { toast(errMsg(x), "err"); } finally { setBusy(false); }
-  };
-  const num = (k: keyof Settings) => (e: React.ChangeEvent<HTMLInputElement>) => setS({ ...s, [k]: Number(e.target.value) });
-  return (
-    <div className="panel section">
-      <div className="panel-head"><h2>其他设置</h2></div>
-      <form className="panel-body settings-grid" onSubmit={save}>
-        <div className="field"><label>Agent 申请交互模式时</label>
-          <select value={s.default_interact_action} onChange={(e) => setS({ ...s, default_interact_action: e.target.value as Action })}><option value="allow">允许</option><option value="ask">询问</option><option value="deny">拒绝</option></select></div>
-        <div className="field"><label>交互模式最长秒数</label><input type="number" value={s.max_interactive_seconds} onChange={num("max_interactive_seconds")} /></div>
-        <div className="field"><label>审计保留天数</label><input type="number" value={s.audit_retention_days} onChange={num("audit_retention_days")} /></div>
-        <div className="field"><label>会话输出缓冲（字节）</label><input type="number" value={s.output_buffer_bytes} onChange={num("output_buffer_bytes")} /></div>
-        <div className="field"><label>单次命令输出上限（字节）</label><input type="number" value={s.op_output_max_bytes} onChange={num("op_output_max_bytes")} /></div>
-        <div className="actions" style={{ gridColumn: "1 / -1" }}><button className="btn primary" type="submit" disabled={busy}>保存设置</button></div>
-      </form>
-    </div>
   );
 }
 

@@ -11,6 +11,7 @@ const NAV = [
   ["/grants", "Grants", "授权"],
   ["/policy", "Policy", "策略"],
   ["/audit", "Audit", "审计"],
+  ["/settings", "Settings", "设置"],
 ] as const;
 
 export function Logo({ size = 26 }: { size?: number }) {
