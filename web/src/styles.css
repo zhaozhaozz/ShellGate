@@ -256,16 +256,20 @@ td.pattern { max-width: 280px; overflow-wrap: anywhere; }
 .ctl-badge.big { font-size: 15px; padding: 6px 14px; }
 
 /* ---- session page ---- */
-.session-page { display: flex; flex-direction: column; min-height: calc(100vh - 86px); }
-.session-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+/* Only session views fill the viewport; other pages keep normal document scrolling. */
+.shell:has(.session-page) { height: 100dvh; min-height: 0; overflow: hidden; grid-template-rows: minmax(0, 1fr); }
+.main:has(> .session-page) { display: flex; flex-direction: column; padding-bottom: 26px; min-height: 0; overflow: hidden; }
+.session-page { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
+.session-head { display: flex; flex-shrink: 0; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
 .session-head .title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
 .session-head h1 { cursor: text; font-size: 20px; }
 .session-head .name-edit { font-size: 18px; font-weight: 650; padding: 2px 8px; width: 260px; }
-.session-body { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 16px; align-items: start; flex: 1; }
+.session-body { display: grid; grid-template-columns: minmax(0, 1fr) 380px; grid-template-rows: minmax(0, 1fr); gap: 16px; align-items: stretch; flex: 1; min-height: 0; overflow: hidden; }
 .session-body.no-panel { grid-template-columns: minmax(0, 1fr); }
-.session-notice { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.session-notice { display: flex; flex-shrink: 0; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
 .share-hint { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12.5px; color: #8a5a00; background: var(--amber-soft); border: 1px solid #f1dfa6; border-radius: var(--radius); padding: 6px 10px; margin-bottom: 10px; }
-.side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.side { display: flex; flex-direction: column; gap: 14px; min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.side > .panel { flex-shrink: 0; }
 .side .panel-body { padding: 12px 14px; }
 /* Sections inside one side panel (e.g. "Agent 访问": 待审批 / 授权与能力 / 命令规则). */
 .side-section + .side-section { border-top: 1px solid var(--line-2); margin-top: 14px; padding-top: 12px; }
@@ -282,14 +286,20 @@ td.pattern { max-width: 280px; overflow-wrap: anywhere; }
 .temp-rule .mono { word-break: break-all; }
 .temp-rule + .temp-rule { margin-top: 6px; }
 @media (max-width: 1100px) {
-  .session-body { grid-template-columns: 1fr; }
-  .session-page { min-height: 0; }
+  .session-body { grid-template-columns: minmax(0, 1fr) 320px; gap: 12px; }
+}
+@media (max-width: 900px) {
+  .shell:has(.session-page) { grid-template-rows: auto minmax(0, 1fr); }
+  .main:has(> .session-page) { padding: 12px 16px; }
+  .session-head .title { overflow-wrap: anywhere; }
+  .session-head .title > .mono { min-width: 0; }
+  .session-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+  .session-body.no-panel { grid-template-rows: minmax(0, 1fr); }
 }
 
 /* ---- terminal ---- */
-.term-wrap { display: flex; flex-direction: column; min-height: 520px; height: calc(100vh - 150px); border-radius: var(--radius); overflow: hidden; border: 1px solid var(--line); background: #0d1321; position: relative; }
-@media (max-width: 1100px) { .term-wrap { height: 60vh; min-height: 360px; } }
-.term-strip { display: flex; gap: 18px; align-items: center; padding: 5px 12px; font-size: 12px; color: var(--ink-2); background: #eef1f6; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.term-wrap { display: flex; flex-direction: column; min-height: 0; height: 100%; border-radius: var(--radius); overflow: hidden; border: 1px solid var(--line); background: #0d1321; position: relative; }
+.term-strip { display: flex; flex-shrink: 0; gap: 6px 18px; align-items: center; padding: 5px 12px; font-size: 12px; color: var(--ink-2); background: #eef1f6; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 .term-strip.human { background: var(--amber-soft); }
 .term-strip.agent { background: var(--teal-soft); }
 .term-strip.sensitive { background: var(--red); color: #fff; }

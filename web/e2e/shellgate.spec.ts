@@ -333,3 +333,49 @@ test("long agent commands wrap and scroll without hiding approval actions", asyn
   await expect(page.locator(".inline-approval")).toHaveCount(0);
   await page.request.post(`/api/sessions/${id}/terminate`);
 });
+
+
+test("session has a fixed viewport with independent terminal and side scrolling", async ({ page }) => {
+  const id = await openLocalSession(page, "e2e-fixed-height");
+  const created = await (await page.request.post("/api/grants", { data: { session_id: id, execution_mode: "allow" } })).json();
+  await page.request.post(`/api/sessions/${id}/control`, { data: { action: "release" } });
+  const op = await (await page.request.post(`/api/agent/sessions/${id}/exec`, {
+    headers: { Authorization: `Bearer ${created.token}` }, data: { command: "seq 1 500" },
+  })).json();
+  await expect.poll(async () => (await (await page.request.get(`/api/ops/${op.id}`)).json()).state).toBe("completed");
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 1024, height: 600 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    const side = page.locator("aside.side");
+    const terminal = page.locator(".term-wrap");
+    await expect.poll(async () => page.evaluate(() => document.documentElement.scrollHeight <= innerHeight + 1 && document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    await expect.poll(() => side.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+    const termBefore = await terminal.boundingBox();
+    const sideBefore = await side.boundingBox();
+    await side.hover({ position: { x: 20, y: 20 } });
+    await page.mouse.wheel(0, 700);
+    await expect.poll(() => side.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    expect(await terminal.boundingBox()).toEqual(termBefore);
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    const sideScroll = await side.evaluate((el) => el.scrollTop);
+    // xterm 6 uses a virtual scrollbar; DOM scrollTop is not its scrollback position.
+    const slider = page.locator(".xterm-scrollable-element .scrollbar.vertical .slider");
+    const sliderBefore = await slider.evaluate((el) => el.getBoundingClientRect().top);
+    await page.locator(".term-box").hover();
+    await page.mouse.wheel(0, -800);
+    await expect.poll(() => slider.evaluate((el) => el.getBoundingClientRect().top)).toBeLessThan(sliderBefore - 0.1);
+    expect(await side.evaluate((el) => el.scrollTop)).toBe(sideScroll);
+    expect(await side.boundingBox()).toEqual(sideBefore);
+    await side.evaluate((el) => { el.scrollTop = 0; });
+    await shot(page, `session-fixed-${viewport.width}`);
+    await page.getByRole("button", { name: "隐藏面板", exact: true }).click();
+    await expect(side).toHaveCount(0);
+    const expanded = await terminal.boundingBox();
+    expect(viewport.width <= 900 ? expanded!.height > termBefore!.height : expanded!.width > termBefore!.width).toBe(true);
+    await expect.poll(async () => page.evaluate(() => document.documentElement.scrollHeight <= innerHeight + 1)).toBe(true);
+    await page.getByRole("button", { name: "显示面板", exact: true }).click();
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.request.post(`/api/sessions/${id}/terminate`);
+  await expect(page.locator(".session-notice")).toContainText("会话已终止");
+  await expect.poll(async () => page.evaluate(() => document.documentElement.scrollHeight <= innerHeight + 1)).toBe(true);
+});
