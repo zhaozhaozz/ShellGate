@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { ApiError, get, post, put } from "../api";
+import { ConnectionPolicyEditor, useConnectionPolicy } from "./ConnectionPolicyEditor";
 import { KeyBrowserDialog, PublicKeyPanel, basename } from "./KeyDialogs";
 import { Modal } from "./Modal";
 import { useToast } from "./Toast";
@@ -36,6 +37,9 @@ export function ConnectionDialog({ conn, copyFrom, onClose, onSaved }: { conn: C
   const [clearCred, setClearCred] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+  // Command policy of this connection (whitelist, sensitive paths); a new
+  // connection or a copy starts from the source's lists and is saved after it.
+  const policy = useConnectionPolicy(conn?.id ?? copyFrom?.id ?? null);
 
   // Key pairs managed by the server, and which source the user picked. The
   // default is resolved once the list is known (saved key > file path > paste).
@@ -100,9 +104,12 @@ export function ConnectionDialog({ conn, copyFrom, onClose, onSaved }: { conn: C
         body.save_credential = save;
         if (clearCred) body.clear_credential = true;
       }
-      if (conn) await put(`/api/connections/${encodeURIComponent(conn.id)}`, body);
-      else if (copyFrom) await post(`/api/connections/${encodeURIComponent(copyFrom.id)}/duplicate`, { ...body, copy_credential: copyCred });
-      else await post("/api/connections", body);
+      let saved: Connection;
+      if (conn) saved = await put<Connection>(`/api/connections/${encodeURIComponent(conn.id)}`, body);
+      else if (copyFrom) saved = await post<Connection>(`/api/connections/${encodeURIComponent(copyFrom.id)}/duplicate`, { ...body, copy_credential: copyCred });
+      else saved = await post<Connection>("/api/connections", body);
+      const hasLists = policy.lists.writable_dirs.length > 0 || policy.lists.sensitive_paths.length > 0;
+      if (saved?.id && (conn ? policy.dirty : hasLists)) await policy.save(saved.id);
       onSaved();
     } catch (x) { setErr(errMsg(x)); } finally { setBusy(false); }
   };
@@ -231,6 +238,12 @@ export function ConnectionDialog({ conn, copyFrom, onClose, onSaved }: { conn: C
               )}
             </>
           )}
+          <div className="form-section">
+            <h3>命令策略</h3>
+            <span className="hint">Agent 在这个连接的会话里提交命令时使用。危险类别和默认规则是全局的，在「命令策略」页设置。</span>
+          </div>
+          <ConnectionPolicyEditor value={policy.lists} onChange={policy.setLists} startDir={kind === "local" ? dir.trim() || policy.loaded?.start_dir : policy.loaded?.start_dir} />
+          {policy.err && <div className="err">{policy.err}</div>}
           {err && <div className="err">{err}</div>}
         </form>
       </Modal>

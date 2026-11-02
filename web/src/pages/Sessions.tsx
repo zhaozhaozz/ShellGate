@@ -4,6 +4,7 @@ import { del, get, post } from "../api";
 import { Badge, ControllerBadge, ModeBadge, SessionStateBadge } from "../components/Bits";
 import { ConnectFlow, credentialNeeded } from "../components/ConnectFlow";
 import { ConnectionDialog } from "../components/ConnectionDialog";
+import { ConnectionPolicyDialog } from "../components/ConnectionPolicyEditor";
 import { basename } from "../components/KeyDialogs";
 import { Modal } from "../components/Modal";
 import { SSHConfigStrip } from "../components/SSHConfigStrip";
@@ -43,6 +44,7 @@ export function Sessions() {
   const [err, setErr] = useState("");
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [creatingLocal, setCreatingLocal] = useState(false);
+  const [adhocPolicy, setAdhocPolicy] = useState(false);
   const [editing, setEditing] = useState<Connection | null | "new">(null);
   const [copying, setCopying] = useState<Connection | null>(null);
   const [opening, setOpening] = useState<Connection | null>(null);
@@ -157,7 +159,10 @@ export function Sessions() {
                         <button className="btn sm danger" onClick={() => removeConn(c)} disabled={synced} title={synced ? "由 ssh_config 自动同步，请在配置文件中删除" : undefined}>删除</button>
                       </>
                     ) : g.id === LOCAL_ID ? (
-                      <button className="btn sm primary" onClick={() => setCreatingLocal(true)}>新建本地会话</button>
+                      <>
+                        <button className="btn sm primary" onClick={() => setCreatingLocal(true)}>新建本地会话</button>
+                        <button className="btn sm" onClick={() => setAdhocPolicy(true)} title="本地临时会话的白名单目录与敏感路径">命令策略</button>
+                      </>
                     ) : null}
                   </td>
                 </tr>
@@ -199,6 +204,7 @@ export function Sessions() {
       </div>
 
       {creatingLocal && <LocalSessionDialog onClose={() => setCreatingLocal(false)} onCreated={(s) => { setCreatingLocal(false); nav(`/sessions/${s.id}`); }} />}
+      {adhocPolicy && <ConnectionPolicyDialog connId="adhoc" title="命令策略：本地临时会话" onClose={() => setAdhocPolicy(false)} />}
       {editing && <ConnectionDialog conn={editing === "new" ? null : editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
       {copying && <ConnectionDialog conn={null} copyFrom={copying} onClose={() => setCopying(null)} onSaved={() => { setCopying(null); toast("已复制"); load(); }} />}
       {opening && (

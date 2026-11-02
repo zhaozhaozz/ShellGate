@@ -4,6 +4,7 @@ import { del, get, patch, post } from "../api";
 import { ApprovalCard } from "../components/ApprovalCard";
 import { Badge, Empty, SessionStateBadge } from "../components/Bits";
 import { ConnectFlow, credentialNeeded } from "../components/ConnectFlow";
+import { ConnectionPolicyDialog, policyPath } from "../components/ConnectionPolicyEditor";
 import { ControlPanel } from "../components/ControlPanel";
 import { GrantEditor } from "../components/GrantEditor";
 import { Modal } from "../components/Modal";
@@ -12,7 +13,7 @@ import { OpsList } from "../components/OpsList";
 import { Terminal } from "../components/Terminal";
 import { useToast } from "../components/Toast";
 import { useEvents } from "../events";
-import type { Connection, ConnectResult, Credential, Grant, GrantCreated, Op, Session } from "../types";
+import type { ConnectionPolicy, Connection, ConnectResult, Credential, Grant, GrantCreated, Op, Session } from "../types";
 import { errMsg } from "../util";
 
 const INTEGRATION_LABEL: Record<string, string> = { pending: "检测集成中", prompt: "Shell 集成", suffix: "后缀标记" };
@@ -31,6 +32,9 @@ export function SessionView() {
   const [creating, setCreating] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
   const [editName, setEditName] = useState<string | null>(null);
+  const [policyOpen, setPolicyOpen] = useState(false);
+  const [policyVersion, setPolicyVersion] = useState(0);
+  const policyConnId = session?.connection_id || "adhoc";
 
   const loadSession = useCallback(() => get<Session>(`/api/sessions/${encodeURIComponent(id)}`).then((s) => { setSession(s); setErr(""); }).catch((e) => setErr(errMsg(e))), [id]);
   const loadOps = useCallback(() => get<Op[]>(`/api/sessions/${encodeURIComponent(id)}/ops?limit=100`).then(setOps).catch(() => {}), [id]);
@@ -118,6 +122,14 @@ export function SessionView() {
                 </div>
               </div>
             )}
+            {session && (
+              <div className="panel">
+                <div className="panel-head"><h2>命令策略</h2><button className="btn sm" onClick={() => setPolicyOpen(true)}>编辑</button></div>
+                <div className="panel-body">
+                  <SessionPolicySummary session={session} connId={policyConnId} version={policyVersion} />
+                </div>
+              </div>
+            )}
             <div className="panel">
               <div className="panel-head"><h2>待处理</h2>{pending.length > 0 && <Badge tone="amber">{pending.length}</Badge>}</div>
               <div className="panel-body">
@@ -158,7 +170,29 @@ export function SessionView() {
           onCancel={() => setReconnecting(false)}
         />
       )}
+      {policyOpen && session && (
+        <ConnectionPolicyDialog connId={policyConnId} title={`命令策略：${session.connection_name || "本地临时会话"}`}
+          startDir={conn?.local?.dir || session.start_dir} onClose={() => setPolicyOpen(false)} onSaved={() => setPolicyVersion((v) => v + 1)} />
+      )}
       {session?.state === "terminated" && <div className="warn" style={{ marginTop: 12 }}>会话已终止。<button className="btn link" onClick={() => nav("/sessions")}>返回会话列表</button></div>}
+    </div>
+  );
+}
+
+// SessionPolicySummary shows where the shell is and which whitelist applies
+// to commands submitted in it.
+function SessionPolicySummary({ session, connId, version }: { session: Session; connId: string; version: number }) {
+  const [cp, setCp] = useState<ConnectionPolicy | null>(null);
+  const load = useCallback(() => { get<ConnectionPolicy>(policyPath(connId)).then(setCp).catch(() => {}); }, [connId]);
+  useEffect(() => { load(); }, [load, version]);
+  useEvents(["policy"], (ev) => { if (!ev.id || ev.id === connId) load(); });
+  const dirs = cp?.writable_dirs ?? [];
+  return (
+    <div className="policy-summary">
+      <div><span className="note">当前目录</span> <span className="mono">{session.cwd || "未知"}</span></div>
+      <div><span className="note">白名单目录</span> {dirs.length ? dirs.map((d) => <div key={d} className="mono">{d}</div>) : <span className="note">无（写、删都需要审批）</span>}</div>
+      {(cp?.sensitive_paths?.length ?? 0) > 0 && <div><span className="note">追加敏感路径</span> <span className="mono">{cp!.sensitive_paths.length} 条</span></div>}
+      <div className="note">{session.connection_id ? "这是连接「" + (session.connection_name ?? "") + "」的配置，同一连接的会话共用。" : "本地临时会话共用这一份配置。"}危险类别在 <Link to="/policy">命令策略</Link> 页设置。</div>
     </div>
   );
 }

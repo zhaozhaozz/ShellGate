@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import { decisionSummary } from "../policy";
 import type { Op } from "../types";
 import { fmtDuration } from "../util";
 import { useOpActions } from "./useOpActions";
@@ -38,7 +39,7 @@ function Row({ op, onChanged }: { op: Op; onChanged: (op: Op) => void }) {
     <div className={`inline-approval ${op.kind}`}>
       <div className="cmdrow" title={label}><span className="cmd">{label}</span></div>
       <div className="ia-bar" ref={barRef} style={{ marginLeft: shift }}>
-        <span className="ia-who"><b>{op.agent_name}</b> {KIND_TEXT[op.kind]}</span>
+        <span className="ia-who"><b>{op.agent_name}</b> {KIND_TEXT[op.kind]}{op.decision && op.state === "pending_approval" && <span className="ia-why" title={op.decision.reason}>{decisionSummary(op.decision)}</span>}</span>
         {op.state === "pending_approval" && (
           <>
             <button className="btn primary" disabled={busy} onClick={() => act("approve", { scope: "once" }, "已批准本次")}>批准</button>

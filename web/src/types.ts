@@ -112,11 +112,16 @@ export interface Session {
   agent_viewers: number;
   active_grants: number;
   shell_user?: string;
+  cwd?: string;        // last directory reported by the shell hook
+  start_dir?: string;  // first directory reported by this shell
+  home?: string;
   created_at: string;
   ended_at?: string;
 }
 
-export interface Decision { action: Action; rule_id?: string; reason: string; source: string }
+// category: the shell-policy action that decided (e.g. ask_privilege; see
+// policy.ts); cwd: directory relative paths were resolved against.
+export interface Decision { action: Action; rule_id?: string; reason: string; source: string; category?: string; cwd?: string }
 
 export interface Op {
   id: string;
@@ -181,10 +186,9 @@ export interface GrantUpdate {
   ssh_public_key?: string;
 }
 
+// A temporary approval ("放行 30 分钟"): the exact command of one agent in one session.
 export interface Rule {
   id: string;
-  order: number;
-  enabled: boolean;
   agent?: string;
   session_id?: string;
   kind?: OpKind | "";
@@ -197,12 +201,51 @@ export interface Rule {
 }
 
 export interface Settings {
-  default_exec_action: Action;
   default_interact_action: Action;
   max_interactive_seconds: number;
   audit_retention_days: number;
   output_buffer_bytes: number;
   op_output_max_bytes: number;
+}
+
+// GET /api/policy
+export interface CategoryView {
+  action: string;
+  label: string;
+  hint: string;
+  defined: boolean;      // the rule file defines this action
+  effect?: Action;       // in force (simple setting, else the rule file's)
+  file_effect?: Action;  // as written in the rule file
+  rules: number;
+}
+export interface PolicyView {
+  rule_file: string;
+  custom: boolean;
+  default_rule_file: string;
+  categories: CategoryView[];
+  load_error?: string;
+  updated_at?: string;
+}
+
+// Whitelist and sensitive paths of one connection ("adhoc" = ad-hoc local shells).
+export interface ConnectionPolicy {
+  connection_id: string;
+  writable_dirs: string[];
+  sensitive_paths: string[];
+  start_dir?: string;  // observed first directory of the last shell
+  home?: string;
+  updated_at?: string;
+}
+
+// shell-policy explain result (POST /api/policy/test).
+export interface PolicyStep { command: string; rule_id: string; mode: string; action?: string; effect?: Action; reason?: string; partial?: boolean }
+export interface PolicyPath { raw: string; absolute?: string; scope: string; writable?: boolean; sensitive?: boolean }
+export interface PolicyOperation { type: string; target?: string; paths?: PolicyPath[] }
+export interface PolicyResult { effect: Action; action: string; rule_id?: string; reason?: string; risk_score: number; tags?: string[]; steps?: PolicyStep[]; operations?: PolicyOperation[] }
+export interface PolicyTestResult {
+  decision: Decision;
+  result?: PolicyResult;
+  env: { cwd: string; home: string; writable_dirs: string[] | null; sensitive_paths: string[] | null };
 }
 
 export interface AuditEvent {
@@ -239,4 +282,4 @@ export interface OutputChunk { data: string; offset: number; gap: boolean }
 export interface OpOutput { data: string; truncated: boolean }
 
 // SSE change event payload.
-export interface ChangeEvent { kind: "session" | "op" | "grant" | "rule" | "connection"; id?: string; session_id?: string }
+export interface ChangeEvent { kind: "session" | "op" | "grant" | "rule" | "connection" | "policy"; id?: string; session_id?: string }

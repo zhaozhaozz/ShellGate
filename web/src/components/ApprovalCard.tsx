@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
+import { categoryLabel, decisionSummary } from "../policy";
 import type { Op } from "../types";
 import { fmtDuration, fmtTime } from "../util";
 import { OpKindLabel, OpStateBadge } from "./Bits";
@@ -32,7 +33,15 @@ export function ApprovalCard({ op, sessionName, showSession, onChanged }: { op: 
           {op.sensitive && <div className="warn" style={{ marginTop: 6 }}>Agent 请求你进入<b>敏感模式</b>完成密码 / MFA 等输入：期间 Agent 输入暂停，输入输出不记录、不转发给 Agent。</div>}
         </div>
       )}
-      {op.decision && <div className="meta">判定：{op.decision.reason}{op.decision.rule_id ? <span className="mono"> [{op.decision.rule_id}]</span> : null}</div>}
+      {op.decision && (
+        <div className="meta">
+          触发：<b>{decisionSummary(op.decision)}</b>
+          {op.decision.category && op.decision.source !== "policy" && op.decision.source !== "default" && <span className="note">（策略：{categoryLabel(op.decision.category)}）</span>}
+          {op.decision.reason && op.decision.source !== "grant" && <span className="note"> · {op.decision.reason}</span>}
+          {op.decision.rule_id && <span className="mono note"> [{op.decision.rule_id}]</span>}
+          {op.kind === "exec" && <div className="note">目录：<span className="mono">{op.decision.cwd || "未知（相对路径按白名单外处理）"}</span></div>}
+        </div>
+      )}
       <div className="meta">{fmtTime(op.created_at)} · <span className="mono">{op.id}</span></div>
       <div className="ops">
         {op.state === "pending_approval" && (

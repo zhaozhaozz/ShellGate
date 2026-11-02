@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { get, post } from "../api";
+import { decisionSummary } from "../policy";
 import type { Op, OpOutput } from "../types";
 import { elapsed, errMsg, fmtClock, truncate } from "../util";
 import { Empty, OpKindLabel, OpStateBadge } from "./Bits";
@@ -49,7 +50,8 @@ export function OpsList({ ops, onChanged }: { ops: Op[]; onChanged?: (op: Op) =>
               <div className="op-body">
                 <div className="meta">
                   <span className="mono">{op.id}</span> · {op.agent_name}
-                  {op.decision && <> · 判定 {op.decision.action}（{op.decision.reason}）</>}
+                  {op.decision && <> · 判定 {op.decision.action}（{decisionSummary(op.decision)}{op.decision.reason && op.decision.source !== "grant" ? `：${op.decision.reason}` : ""}）</>}
+                  {op.decision?.cwd && <> · 目录 <span className="mono">{op.decision.cwd}</span></>}
                   {op.error && <span className="bad"> · {op.error}</span>}
                   {op.truncated && <span className="bad"> · 输出已截断</span>}
                   {cancellable && <> · <button className="btn link sm" onClick={() => cancel(op)}>取消</button></>}

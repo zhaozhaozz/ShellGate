@@ -56,7 +56,7 @@ export function ActionBadge({ action }: { action: Action }) {
   const m: Record<Action, { tone: Tone; label: string }> = {
     allow: { tone: "green", label: "允许" },
     deny: { tone: "red", label: "拒绝" },
-    ask: { tone: "amber", label: "需审批" },
+    ask: { tone: "amber", label: "询问" },
   };
   const x = m[action] ?? { tone: "grey", label: action };
   return <Badge tone={x.tone}>{x.label}</Badge>;
@@ -76,4 +76,34 @@ export function GrantStatusBadge({ status }: { status: string }) {
   };
   const m = map[status] ?? { tone: "grey" as const, label: status };
   return <Badge tone={m.tone}>{m.label}</Badge>;
+}
+
+// Tabs: same name and shape as DockGate's.
+export function Tabs<T extends string>({ value, onChange, items }: { value: T; onChange: (v: T) => void; items: { key: T; label: string }[] }) {
+  return (
+    <div className="tabs" role="tablist">
+      {items.map((it) => (
+        <button key={it.key} type="button" role="tab" aria-selected={value === it.key} className={value === it.key ? "on" : ""} onClick={() => onChange(it.key)}>{it.label}</button>
+      ))}
+    </div>
+  );
+}
+
+const ACTION_CHOICES: { value: Action; label: string }[] = [
+  { value: "allow", label: "允许" },
+  { value: "ask", label: "询问" },
+  { value: "deny", label: "拒绝" },
+];
+
+// ActionPicker is the allow / ask / deny three-way choice, coloured by value.
+export function ActionPicker({ value, onChange, disabled, name }: { value?: Action; onChange: (a: Action) => void; disabled?: boolean; name: string }) {
+  return (
+    <div className="choice effect" role="radiogroup">
+      {ACTION_CHOICES.map((c) => (
+        <label key={c.value} className={c.value}>
+          <input type="radio" name={name} checked={value === c.value} disabled={disabled} onChange={() => onChange(c.value)} />{c.label}
+        </label>
+      ))}
+    </div>
+  );
 }
