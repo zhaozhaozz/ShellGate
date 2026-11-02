@@ -44,17 +44,17 @@ export function Keys() {
       {items === null ? <div className="empty">加载中…</div> : items.length === 0 ? <Empty title="还没有密钥对">生成一对新密钥，或导入 ShellGate 所在主机上已有的私钥。</Empty> : (
         <div className="tbl-wrap">
           <table>
-            <thead><tr><th>名称</th><th>类型</th><th>指纹</th><th>来源</th><th>口令</th><th>使用</th><th>创建时间</th><th></th></tr></thead>
+            <thead><tr><th>名称</th><th className="nowrap">类型</th><th>指纹</th><th className="nowrap">来源</th><th className="nowrap">口令</th><th className="nowrap">使用</th><th className="nowrap">创建时间</th><th></th></tr></thead>
             <tbody>
               {items.map((k) => (
                 <tr key={k.id}>
                   <td><b>{k.name}</b><div className="note mono">{k.id}</div></td>
-                  <td className="mono">{k.type}</td>
-                  <td className="mono note">{k.fingerprint}</td>
+                  <td className="mono nowrap">{k.type}</td>
+                  <td className="mono note fingerprint">{k.fingerprint}</td>
                   <td>{KEY_SOURCE_LABEL[k.source] ?? k.source}{k.source === "file" && k.path && <div className="note mono" title={k.path}>{k.path}</div>}</td>
-                  <td>{!k.has_passphrase ? "无" : k.passphrase_saved ? <Badge tone="green">已保存</Badge> : <Badge tone="amber">连接时输入</Badge>}</td>
-                  <td>{k.used_by > 0 ? `${k.used_by} 个连接` : <span className="note">未使用</span>}</td>
-                  <td>{fmtTime(k.created_at)}</td>
+                  <td className="nowrap">{!k.has_passphrase ? "无" : k.passphrase_saved ? <Badge tone="green">已保存</Badge> : <Badge tone="amber">连接时输入</Badge>}</td>
+                  <td className="nowrap">{k.used_by > 0 ? `${k.used_by} 个连接` : <span className="note">未使用</span>}</td>
+                  <td className="nowrap">{fmtTime(k.created_at)}</td>
                   <td className="actions">
                     <button className="btn sm" onClick={() => setShowing(k)}>查看公钥</button>
                     <button className="btn sm" onClick={() => rename(k)}>重命名</button>

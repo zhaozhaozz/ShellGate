@@ -287,6 +287,9 @@ td.pattern { max-width: 280px; overflow-wrap: anywhere; }
 .term-host { flex: 1; min-height: 0; padding: 6px 0 46px 8px; display: flex; flex-direction: column; }
 .term-box { flex: 1; min-height: 0; }
 .term-box .xterm { height: 100%; }
+/* xterm paints its viewport black; the rows rarely fill it exactly, so the
+   leftover strip under the last row showed as a dark seam. */
+.term-box .xterm-viewport { background-color: #0d1321 !important; }
 .term-banner { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); background: var(--ink); color: #fff; padding: 8px 14px; border-radius: 20px; font-size: 13px; display: flex; gap: 10px; align-items: center; box-shadow: 0 8px 24px rgba(0,0,0,0.35); white-space: nowrap; }
 .term-banner .btn { background: var(--amber); border-color: var(--amber); color: var(--ink); font-weight: 600; }
 
@@ -325,7 +328,9 @@ td.pattern { max-width: 280px; overflow-wrap: anywhere; }
 .approval .cmd { font-family: var(--mono); font-size: 12.5px; background: #fff; border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px; margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .approval .body { font-size: 13px; margin: 4px 0; }
 .approval .msg { white-space: pre-wrap; }
-.approval .meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.approval .meta { font-size: 12px; color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }
+/* Paths break anywhere so the label before them ("目录：") stays whole. */
+.approval .meta .mono { word-break: break-all; }
 .approval .ops { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; align-items: center; }
 .approval .ops select { width: auto; padding: 3px 6px; font-size: 12px; }
 
@@ -362,6 +367,7 @@ td.pattern { max-width: 280px; overflow-wrap: anywhere; }
 .browser .row.dim { color: var(--muted); }
 .browser .row .n { flex: 1; min-width: 0; overflow-wrap: anywhere; font-family: var(--mono); font-size: 12.5px; }
 .browser .row .meta { color: var(--muted); font-size: 12px; white-space: nowrap; }
+td.fingerprint { max-width: 240px; overflow-wrap: anywhere; }
 .pubkey { background: #f6f8fb; border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; max-height: 140px; overflow-y: auto; }
 
 /* ---- sessions grouped under connections ---- */
