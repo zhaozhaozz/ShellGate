@@ -134,7 +134,7 @@ export function Sessions() {
                   <td>
                     <span className="chev" aria-hidden="true">{open ? "▼" : "▶"}</span>
                     {c ? (
-                      <><b>{c.name}</b><div className="note mono">{c.id}</div>{synced && <div><Badge tone="grey">ssh_config: {c.ssh!.alias}</Badge></div>}</>
+                      <><b title={c.id}>{c.name}</b>{synced && <div><Badge tone="grey">ssh_config: {c.ssh!.alias}</Badge></div>}</>
                     ) : g.id === LOCAL_ID ? (
                       <><b>本地 Shell</b><div className="note">在 ShellGate 所在主机上直接启动的 Shell</div></>
                     ) : (
@@ -176,19 +176,15 @@ export function Sessions() {
                     <td colSpan={7}>
                       {g.sessions.length === 0 ? <div className="note">还没有会话</div> : (
                         <table className="subtbl">
-                          <thead><tr><th>名称</th><th>状态</th><th>控制权</th><th>模式</th><th>执行</th><th className="num">待审批</th><th className="num">观察者</th><th className="num">授权</th><th>创建时间</th><th></th></tr></thead>
+                          <thead><tr><th>名称</th><th>状态</th><th className="num">待审批</th><th>共享与观看</th><th>创建时间</th><th></th></tr></thead>
                           <tbody>
                             {g.sessions.map((s) => (
                               <tr key={s.id} data-session={s.id}>
-                                <td><Link to={`/sessions/${s.id}`}><b>{s.name}</b></Link><div className="note mono">{s.id}{c ? "" : ` · ${s.target}`}</div></td>
-                                <td><SessionStateBadge state={s.state} /></td>
-                                <td><ControllerBadge controller={s.controller} /> {s.sensitive && <Badge tone="red">敏感</Badge>}</td>
-                                <td><ModeBadge mode={s.mode} /></td>
-                                <td>{s.busy ? <Badge tone="amber">执行中{s.running_op ? ` ${s.running_op}` : ""}</Badge> : <span className="note">空闲</span>}</td>
-                                <td className="num">{s.pending_approvals + s.waiting_human > 0 ? <Badge tone="amber">{s.pending_approvals + s.waiting_human}</Badge> : "0"}</td>
-                                <td className="num">{s.viewers}{s.agent_viewers > 0 ? ` + ${s.agent_viewers} agent` : ""}</td>
-                                <td className="num">{s.active_grants}</td>
-                                <td>{fmtTime(s.created_at)}</td>
+                                <td><Link to={`/sessions/${s.id}`} title={s.id}><b>{s.name}</b></Link>{!c && <div className="note mono">{s.target}</div>}</td>
+                                <td><SessionStatus s={s} /></td>
+                                <td className="num">{s.pending_approvals + s.waiting_human > 0 ? <Badge tone="amber">{s.pending_approvals + s.waiting_human}</Badge> : <span className="note">0</span>}</td>
+                                <td><SessionSharing s={s} /></td>
+                                <td className="nowrap">{fmtTime(s.created_at)}</td>
                                 <td className="actions">
                                   <button className="btn sm" onClick={() => nav(`/sessions/${s.id}`)}>打开</button>
                                   {s.state === "disconnected" && <button className="btn sm" onClick={() => setReconnecting({ session: s, conn: c })}>重新连接</button>}
@@ -233,6 +229,34 @@ export function Sessions() {
           onCancel={() => setReconnecting(null)}
         />
       )}
+    </>
+  );
+}
+
+// SessionStatus folds state, controller, mode and activity into one cell. Only
+// what differs from the quiet default is shown: command mode, not sensitive
+// and idle are left out.
+function SessionStatus({ s }: { s: Session }) {
+  const live = s.state === "running" || s.state === "starting";
+  return (
+    <span className="chips">
+      <SessionStateBadge state={s.state} />
+      {live && <ControllerBadge controller={s.controller} />}
+      {live && s.mode === "interactive" && <ModeBadge mode={s.mode} />}
+      {live && s.sensitive && <Badge tone="red">敏感模式</Badge>}
+      {live && s.busy && <Badge tone="amber" title={s.running_op}>执行中</Badge>}
+    </span>
+  );
+}
+
+// SessionSharing: active grants, then who is watching (browser tabs and agents).
+function SessionSharing({ s }: { s: Session }) {
+  if (s.state === "terminated") return <span className="note">-</span>;
+  const watching = [s.viewers > 0 ? `${s.viewers} 个页面` : "", s.agent_viewers > 0 ? `${s.agent_viewers} 个 Agent` : ""].filter(Boolean).join("、");
+  return (
+    <>
+      {s.active_grants > 0 ? <Badge tone="teal">{s.active_grants} 个授权</Badge> : <span className="note">未共享</span>}
+      {watching && <div className="note">正在观看：{watching}</div>}
     </>
   );
 }
