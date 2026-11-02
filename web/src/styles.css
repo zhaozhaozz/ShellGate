@@ -250,6 +250,7 @@ td.pattern { max-width: 280px; overflow-wrap: anywhere; }
 .session-head .name-edit { font-size: 18px; font-weight: 650; padding: 2px 8px; width: 260px; }
 .session-body { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 16px; align-items: start; flex: 1; }
 .session-body.no-panel { grid-template-columns: minmax(0, 1fr); }
+.session-notice { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
 .side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .side .panel-body { padding: 12px 14px; }
 @media (max-width: 1100px) {

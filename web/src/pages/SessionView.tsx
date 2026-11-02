@@ -111,6 +111,16 @@ export function SessionView() {
         </div>
       </div>
 
+      {/* End states go above the terminal: below it they fall off the screen. */}
+      {session?.state === "terminated" && (
+        <div className="warn session-notice">会话已终止：Shell 已结束，这个会话上的授权都已失效。<button className="btn link" onClick={() => nav("/sessions")}>返回会话列表</button></div>
+      )}
+      {session?.state === "disconnected" && (
+        <div className="warn session-notice">
+          <span>连接已断开{session.error ? `：${session.error}` : "。"}重新连接会启动新的 Shell，授权保持不变。</span>
+          <button className="btn sm primary" onClick={() => setReconnecting(true)}>重新连接</button>
+        </div>
+      )}
       <div className={`session-body ${panel ? "" : "no-panel"}`}>
         <Terminal sessionId={id} session={session} onSession={setSession} onOp={upsertOp} onNotice={onNotice} onTakeControl={take} pending={pending} />
         {panel && (
@@ -177,7 +187,6 @@ export function SessionView() {
         <ConnectionPolicyDialog connId={policyConnId} title={`命令策略：${session.connection_name || "本地临时会话"}`}
           startDir={conn?.local?.dir || session.start_dir} onClose={() => setPolicyOpen(false)} onSaved={() => setPolicyVersion((v) => v + 1)} />
       )}
-      {session?.state === "terminated" && <div className="warn" style={{ marginTop: 12 }}>会话已终止。<button className="btn link" onClick={() => nav("/sessions")}>返回会话列表</button></div>}
     </div>
   );
 }
