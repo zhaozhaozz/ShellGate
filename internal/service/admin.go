@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/self/shell_permission/shellpolicy"
+	"github.com/self/shellgate/internal/agentguide"
 	"github.com/self/shellgate/internal/model"
 	"github.com/self/shellgate/internal/policy"
 	"github.com/self/shellgate/internal/secret"
@@ -325,8 +326,9 @@ func (s *Service) ticket(g model.Grant, v model.Session, token string) GrantResu
 	mcpJSON, _ := json.MarshalIndent(mcp, "", "  ")
 
 	// The ticket goes to the agent: SSH targets are described, not disclosed.
+	// Every note carries the same rules from agentguide, worded for its
+	// interface; only the access instructions differ here.
 	intro := fmt.Sprintf("请通过 ShellGate 操作共享终端会话「%s」（%s）。允许：%s。%s%s。", v.Name, agentView(v).Target, strings.Join(caps, "、"), approval, validity)
-	rules := "说明：命令会经过规则审核，可能需要人工批准；人类可随时接管，接管期间你的操作会被拒绝，请稍后重试或请求协助。人类可能随时调整你的能力或有效期。"
 	indent := func(t string) string { return "  " + strings.ReplaceAll(t, "\n", "\n  ") }
 
 	notes := TicketNotes{}
@@ -334,25 +336,23 @@ func (s *Service) ticket(g model.Grant, v model.Session, token string) GrantResu
 		intro,
 		"接入方式（CLI，sgsh 是 ShellGate 的命令行助手）：",
 		indent(cli),
-		"退出码：命令自身的退出码；126 被拒绝；125 已取消/结果未知；124 超时仍在运行（用 sgsh wait <op>）；75 人类正在控制或敏感模式（稍后重试或 sgsh assist 请求协助）；77 授权已撤销或过期。",
-		"尽量只用 sgsh exec 提交命令；能加 -y、--yes、--no-pager、DEBIAN_FRONTEND=noninteractive 之类参数避免交互的，优先这样做。只有必须按键操作的程序（编辑器、y/N 确认、全屏程序）才用交互模式：它需要授权里单独开通「交互模式」能力，每次进入还要人工批准，期间按键不逐条审核；用 sgsh interact --reason 说明原因申请，sgsh input 发送按键，用完立即 sgsh interact-end。需要密码/MFA 时用 sgsh assist --sensitive 交给人类。",
-		rules,
+		agentguide.Text(agentguide.CLI),
+		"随时可用 sgsh guide 重新查看这些规则。",
 	}, "\n")
 	notes.MCP = strings.Join([]string{
 		intro,
 		fmt.Sprintf("接入方式（MCP，Streamable HTTP）：地址 %s/mcp，请求头 Authorization: Bearer %s。客户端配置：", base, token),
 		indent(string(mcpJSON)),
-		"工具：session_info 查看状态；exec_command 提交单行命令，用 wait_operation / get_operation 取结果与退出码；read_output 读终端；尽量不用交互模式（request_interactive + send_input）：只在必须按键操作时使用，它需要授权里单独开通并经人工批准，用完立即 end_interactive；request_assist 交给人类处理密码/MFA。",
-		rules,
+		"工具：session_info 查看状态；exec_command 提交单行命令，wait_operation / get_operation 取结果；read_output 读终端；request_interactive / send_input / end_interactive 交互模式；request_assist 交给人类；interrupt 发送 Ctrl-C；cancel_operation 撤回请求。",
+		agentguide.Text(agentguide.MCP),
 	}, "\n")
 	if sshCmd != "" {
 		notes.SSH = strings.Join([]string{
 			intro,
 			"接入方式（SSH，用任意 ssh 客户端）：",
-			indent(fmt.Sprintf("%s 'pwd'      # 提交单条命令并等待结果\n%s            # 不带命令会附加到终端并申请交互模式（需单独开通、经人工批准；尽量不用）", sshCmd, sshCmd)),
+			indent(fmt.Sprintf("%s 'pwd'      # 提交单条命令并等待结果", sshCmd)),
 			fmt.Sprintf("用户名 %s 是目标 shell 的真实用户；密码就是令牌 %s（不是目标服务器的密码）。", sshUser, token),
-			"单条命令的退出码即命令自身状态；126 被拒绝；125 已取消/结果未知；124 超时。命令可能等待人工批准，请耐心等待。",
-			rules,
+			agentguide.Text(agentguide.SSH),
 		}, "\n")
 	}
 	var b strings.Builder
@@ -362,7 +362,7 @@ func (s *Service) ticket(g model.Grant, v model.Session, token string) GrantResu
 	if sshCmd != "" {
 		fmt.Fprintf(&b, "接入方式三（SSH）：%s  （密码即上面的令牌；`ssh ... 'cmd'` 提交单条命令）\n", sshCmd)
 	}
-	b.WriteString(rules)
+	b.WriteString(agentguide.Text(agentguide.CLI) + "\n（以上规则以 CLI 为例；MCP / SSH 的对应写法见各自的说明，或运行 sgsh guide。）")
 	return GrantResult{Grant: g, Token: token, Ticket: b.String(), Notes: notes, CLICommands: cli, MCPConfig: mcp, SSHCommand: sshCmd, SSHUser: sshUser, MCPURL: base + "/mcp", BaseURL: base}
 }
 

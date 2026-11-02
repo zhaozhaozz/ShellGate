@@ -84,6 +84,7 @@ All three use the grant token and go through the same policy and control checks.
 
 ```bash
 sgsh connect http://host:8080 sg_...
+sgsh guide                             # the rules for working in the shared session
 sgsh exec 'git status'                 # submit, wait, print output; exit code = command's
 sgsh exec --marker suffix 'ls'         # inside sudo -s / nested ssh where the prompt hook is absent
 sgsh output --follow                   # watch the terminal stream
@@ -95,7 +96,7 @@ Exit codes: the command's status; `126` denied; `125` cancelled/unknown; `124` s
 
 **SSH ingress**: `ssh -p 2222 <agent>@host 'command'` runs one reviewed command (token as password, or a public key registered on the grant). An interactive `ssh` attaches to the shared terminal and requests interactive mode automatically.
 
-**MCP**: Streamable HTTP at `/mcp` with `Authorization: Bearer sg_...`. Tools: `session_info`, `read_output`, `exec_command`, `get_operation`, `wait_operation`, `cancel_operation`, `interrupt`, `request_interactive`, `end_interactive`, `send_input`, `request_assist`. See `skill/shellgate/SKILL.md` for the agent-facing guide.
+**MCP**: Streamable HTTP at `/mcp` with `Authorization: Bearer sg_...`. Tools: `session_info`, `read_output`, `exec_command`, `get_operation`, `wait_operation`, `cancel_operation`, `interrupt`, `request_interactive`, `end_interactive`, `send_input`, `request_assist`. See `skill/shellgate/SKILL.md` for the agent-facing guide. The rules agents get (review, approvals, interactive mode, assistance, exit codes) are written once in `internal/agentguide` and rendered for each interface: the CLI / MCP / SSH notes of the grant ticket, the MCP server instructions, `sgsh guide` and the SSH ingress greeting.
 
 The full HTTP contract is in `docs/api.md`.
 

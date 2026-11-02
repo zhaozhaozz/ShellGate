@@ -4,6 +4,7 @@
 // terminal text so an agent can read them directly.
 //
 //	sgsh connect <url> <token>
+//	sgsh guide                 (rules, from internal/agentguide)
 //	sgsh me | status
 //	sgsh exec [--timeout N] [--wait N] [--marker suffix] [--raw] [--] <command...>
 //	sgsh output [--offset N] [--follow] [--raw] [--max N]
@@ -28,6 +29,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/self/shellgate/internal/agentguide"
 )
 
 type credentials struct {
@@ -197,6 +200,11 @@ func main() {
 		os.Exit(2)
 	}
 	cmd, args := os.Args[1], os.Args[2:]
+	if cmd == "guide" {
+		// The same rules the grant ticket and the MCP server give (agentguide).
+		fmt.Println(agentguide.Text(agentguide.CLI))
+		return
+	}
 	if cmd == "connect" {
 		if len(args) != 2 {
 			die(errors.New("usage: sgsh connect <url> <token>"))
@@ -218,6 +226,7 @@ func main() {
 			die(err)
 		}
 		fmt.Printf("connected to %s as %s (session %s); credentials saved to %s\n", base, m.Grant.AgentName, m.Grant.SessionID, credPath())
+		fmt.Println("请先阅读规则：sgsh guide")
 		return
 	}
 	c, err := newClient()
@@ -367,17 +376,16 @@ func main() {
 func usage() {
 	fmt.Fprint(os.Stderr, `sgsh — ShellGate agent CLI
   sgsh connect <url> <token>
+  sgsh guide              rules for working in the shared session (read first)
   sgsh me | status
   sgsh exec [--timeout N] [--wait N] [--marker suffix] [--raw] [--] <command...>
   sgsh output [--offset N] [--follow] [--raw] [--max N]
   sgsh op <id> [--output] | wait <id> [--timeout N] | cancel <id>
   sgsh interrupt
-  sgsh interact [--duration N] [--reason TEXT] | interact-end
-                          (last resort: needs the interact capability and human approval;
-                           prefer exec with -y / --yes / --no-pager)
+  sgsh interact [--duration N] [--reason TEXT] | interact-end   (avoid; see sgsh guide)
   sgsh input <text>       (escapes: \n \r \t \e \xHH; --raw to disable)
   sgsh assist [--sensitive] [--timeout N] <message>
-Exit codes for exec: the command's status; 126 denied; 125 cancelled/unknown; 124 still running after --wait.
+Exit codes for exec: see sgsh guide.
 `)
 }
 

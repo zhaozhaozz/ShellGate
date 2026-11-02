@@ -12,18 +12,21 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/self/shellgate/internal/agentguide"
 	"github.com/self/shellgate/internal/model"
 	"github.com/self/shellgate/internal/service"
 )
 
-const instructions = `ShellGate gives you access to ONE shared terminal session that a human also watches and can take over at any time.
-Workflow:
-1. session_info: see the session state, who controls input (human/agent), the mode (command/interactive) and your capabilities.
-2. exec_command: submit ONE single-line shell command. It is checked by policy: it may run immediately, wait for human approval (state pending_approval) or be denied. Use wait_operation to block until it finishes, then get_operation for the exit code and output.
-3. read_output: read the raw terminal stream (offset cursor) when you need to see what is on screen, e.g. an interactive program waiting for input.
-4. Avoid interactive mode. Prefer exec_command with non-interactive flags (-y, --yes, --no-pager, DEBIAN_FRONTEND=noninteractive). Only when a program truly needs keystrokes (editor, y/N prompt, TUI) call request_interactive: it needs the separate interact capability on your grant and the human's approval each time, and keystrokes are not reviewed one by one. Then send_input; call end_interactive as soon as you are done.
-5. If a password, MFA code or human decision is needed, call request_assist and wait for it: the human handles it and you only learn that it is done. You never receive secrets.
-Rules: "human_in_control" means the human took over — do not retry in a loop; ask for assistance or wait. A command whose state is "unknown" may or may not have run; check before repeating anything with side effects. Output that is empty does not mean success: check the exit code.`
+// instructions is the MCP overview of the tools followed by the common
+// agent rules (agentguide), shared with the CLI and SSH texts.
+var instructions = `你可以操作 ShellGate 上的一个共享终端会话；人类在浏览器里实时看着，随时可以接管。
+工具：
+1. session_info：查看会话状态、谁在控制输入（human / agent）、当前模式（command 命令模式 / interactive 交互模式）和你的能力。
+2. exec_command：提交一条单行命令；用 wait_operation 等它结束，再用 get_operation 取退出码和输出。
+3. read_output：需要看屏幕内容时读取终端输出流（用 offset 续读）。
+4. request_interactive / send_input / end_interactive：交互模式，见下面的规则。
+5. request_assist：密码、MFA 或需要人类决定时交给人类；interrupt 发送 Ctrl-C；cancel_operation 撤回自己的请求。
+` + agentguide.Text(agentguide.MCP)
 
 // Handler returns the /mcp endpoint. principalFrom extracts the agent
 // principal set by the HTTP auth middleware.
@@ -47,7 +50,7 @@ func newServer(svc *service.Service, p service.Principal) *mcp.Server {
 	mcp.AddTool(s, &mcp.Tool{Name: "wait_operation", Description: "Block until an operation is finished (completed/failed/denied/cancelled/unknown) or waiting for a human, or until timeout_seconds. A non-final state after timeout means it is still running or awaiting approval.", Annotations: ro}, t.waitOperation)
 	mcp.AddTool(s, &mcp.Tool{Name: "cancel_operation", Description: "Withdraw your own pending or queued operation."}, t.cancelOperation)
 	mcp.AddTool(s, &mcp.Tool{Name: "interrupt", Description: "Send Ctrl-C to the foreground program (does not cancel approvals)."}, t.interrupt)
-	mcp.AddTool(s, &mcp.Tool{Name: "request_interactive", Description: "Last resort: ask for interactive mode (raw keystrokes via send_input) for duration_seconds, with a reason. Needs the interact capability on the grant and usually the human's approval; wait on the returned operation. Prefer exec_command with non-interactive flags."}, t.requestInteractive)
+	mcp.AddTool(s, &mcp.Tool{Name: "request_interactive", Description: "Ask for interactive mode for duration_seconds, with a reason; wait on the returned operation, then use send_input. " + agentguide.Rule(agentguide.MCP, agentguide.RuleInteractive)}, t.requestInteractive)
 	mcp.AddTool(s, &mcp.Tool{Name: "end_interactive", Description: "Leave interactive mode and return to command-review mode."}, t.endInteractive)
 	mcp.AddTool(s, &mcp.Tool{Name: "send_input", Description: "Send raw input to the terminal (interactive mode only). Include \\n for Enter; use \\u0003 for Ctrl-C, \\u001b for Escape."}, t.sendInput)
 	mcp.AddTool(s, &mcp.Tool{Name: "request_assist", Description: "Ask the human to perform a manual step (password, MFA, confirmation). Set sensitive=true when secrets will be typed. The call blocks until the human marks it done (or timeout); you only learn that it completed."}, t.requestAssist)

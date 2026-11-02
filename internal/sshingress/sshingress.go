@@ -24,6 +24,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/self/shellgate/internal/agentguide"
 	"github.com/self/shellgate/internal/model"
 	"github.com/self/shellgate/internal/service"
 )
@@ -246,6 +247,7 @@ func (s *Server) attach(ctx context.Context, p service.Principal, ch ssh.Channel
 		fmt.Fprintf(ch.Stderr(), "\r\n\x1b[36m[ShellGate] "+format+"\x1b[0m\r\n", a...)
 	}
 	notice("attached to session %q (%s); controller=%s mode=%s. Detach with your SSH escape (~.) or Ctrl-D twice.", me.Session.Name, me.Session.Target, me.Session.Controller, me.Session.Mode)
+	notice("%s", agentguide.Rule(agentguide.SSH, agentguide.RuleInteractive))
 	if me.Session.Mode == model.ModeCommand && p.Grant.Has(model.CapInteract) && me.Session.Controller == model.ControlAgent {
 		op, err := s.svc.AgentInteract(p, sid, service.InteractInput{Duration: 600, Reason: "SSH attach"})
 		if err == nil {

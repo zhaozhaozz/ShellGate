@@ -19,7 +19,9 @@ sgsh connect http://host:8080 sg_XXXX     # saves ~/.config/sgsh/credentials.jso
 sgsh me                                   # your grant: capabilities, expiry; session: state, controller, mode
 ```
 
-For SSH sessions the target is deliberately not disclosed (`hidden-host` is not a real address); work inside the shared shell and do not try to connect to the host yourself. `controller` tells you who owns input (`human` / `agent`); `mode` is `command` or `interactive`; `busy` means a foreground command has not returned to the prompt yet. Your capabilities and expiry can be changed by the human at any time; a `capability_missing` or `grant_expired` error means the grant was adjusted, not that the server is broken.
+**Then run `sgsh guide` and follow it.** It prints the rules for working in the shared session — how commands are reviewed, approvals, interactive mode, assistance, exit codes — straight from ShellGate, so they are always current. MCP clients get the same rules in the server instructions, and the grant ticket includes them. This skill only covers the commands.
+
+`controller` tells you who owns input (`human` / `agent`); `mode` is `command` or `interactive`; `busy` means a foreground command has not returned to the prompt yet. Your capabilities and expiry can be changed by the human at any time; a `capability_missing` or `grant_expired` error means the grant was adjusted, not that the server is broken.
 
 ## 2. Run commands (command mode)
 
@@ -30,15 +32,7 @@ sgsh exec --timeout 60 'curl -s ...'      # report "unknown" if it does not fini
 sgsh exec --marker suffix 'ls'            # inside `sudo -s`, nested ssh or docker exec
 ```
 
-Rules:
-- Every command is reviewed. It may run at once, wait for the human (`waiting for human approval`), or be denied with a reason. Do not resubmit a denied command; explain or ask.
-- Review is by what the command does, not by its text: reads, writes and deletes inside the directories the human whitelisted run at once; writes elsewhere, `sudo`, network access, `ssh` / `docker exec`, package installs and reading secrets (`.env`, keys) usually wait for approval; destructive commands and `python -c` / `node -e` are usually denied. The op's `decision.category` says which category applied.
-- Relative paths are judged against the shell's current directory, which is only known while the prompt is idle. Submit one command at a time and wait for it; queueing a second command behind a running one makes its relative paths unknown, so it is not auto-allowed and may wait for approval. Prefer `cd dir && cmd` over `cd dir; cmd` (if the cd fails, `;` would still run the command elsewhere, so it is not auto-allowed).
-- Changing `PATH`, aliases, traps or defining shell functions needs approval; plain `cd`, `pwd`, `echo` and `export FOO=bar` do not.
-- Multi-line scripts are rejected: use `bash -c '...'`, a heredoc via `printf`, or write a file first.
-- Exit codes: the command's own status; `126` denied; `125` cancelled or unknown; `124` still running after `--wait` (use `sgsh wait <op>` or `sgsh output --follow`); `75` the human has control or sensitive mode is on (wait, then retry, or ask for help); `77` your grant was revoked or expired (stop).
-- **`unknown` means unknown.** If the session dropped or the timeout hit, check state before repeating anything with side effects.
-- The shell is shared: `cd`, `export`, and background jobs persist. Do not run `exit` (it ends the shared shell and needs approval).
+The rules for what runs at once, what waits for approval and what is denied are in `sgsh guide`.
 
 Watch the terminal:
 
@@ -49,7 +43,7 @@ sgsh output --follow       # stream; shows [gap] if older output was discarded
 
 ## 3. When a program needs keystrokes (interactive mode, avoid it)
 
-Avoid interactive mode. Most prompts can be skipped with non-interactive flags: `apt-get -y`, `--yes`, `git --no-pager`, `DEBIAN_FRONTEND=noninteractive`, `PAGER=cat`, piping `yes |`. Only an editor, a `y/N` prompt you cannot avoid or a TUI justifies it. Interactive mode is a separate permission: your grant needs the `interact` capability, and the human usually has to approve every entry. Request it for a short time with a reason:
+Avoid it: `sgsh guide` explains when it is justified and that it is a separate permission the human has to approve. When you really need it:
 
 ```bash
 sgsh interact --duration 300 --reason "answer the apt prompt"
