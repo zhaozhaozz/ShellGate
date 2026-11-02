@@ -322,7 +322,7 @@ td.pattern { max-width: 280px; overflow-wrap: anywhere; }
 
 /* ---- inline approvals (xterm decoration anchored at the shell cursor) ---- */
 .term-host .xterm-decoration { overflow: visible; }
-.inline-approvals { position: relative; width: 100%; overflow-y: auto; overscroll-behavior: contain; font-family: "MesloLGS NF", ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace; font-size: 13px; color: #d6deeb; }
+.inline-approvals { position: relative; width: 100%; overflow-y: auto; overscroll-behavior: contain; background: #0d1321; border-radius: 4px; font-family: "MesloLGS NF", ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace; font-size: 13px; color: #d6deeb; }
 .inline-approval + .inline-approval { margin-top: 10px; }
 .inline-approval .cmdrow { display: flex; align-items: flex-start; min-width: 0; }
 .inline-approval .cmd { flex: 1; min-width: 0; max-height: 9em; line-height: 1.5; overflow: auto; overscroll-behavior: contain; white-space: pre-wrap; overflow-wrap: anywhere; padding: 0 6px; border-radius: 3px; color: #f2c14e; background: rgba(242,193,78,0.14); outline: 1px dashed rgba(242,193,78,0.75); outline-offset: -1px; }

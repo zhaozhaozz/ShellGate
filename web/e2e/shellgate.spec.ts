@@ -318,17 +318,26 @@ test("long agent commands wrap and scroll without hiding approval actions", asyn
     });
     expect(bounds.height).toBeLessThanOrEqual(bounds.lineHeight * 6 + bounds.padding + 1);
     expect(bounds.fits).toBe(true);
-    await block.evaluate((el) => { el.scrollTop = el.scrollHeight; });
-    expect(await block.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    expect(await block.evaluate((el) => { el.scrollTop = el.scrollHeight; return el.scrollTop; })).toBeGreaterThan(0);
   }
-  // The inline widget is anchored at the prompt but is kept inside the terminal.
-  const terminal = await page.locator(".term-wrap").boundingBox();
-  const approve = page.locator(".ia-bar").getByRole("button", { name: "批准", exact: true });
-  await expect(approve).toBeVisible();
-  const action = await approve.boundingBox();
-  expect(action!.y).toBeGreaterThanOrEqual(terminal!.y);
-  expect(action!.y + action!.height).toBeLessThanOrEqual(terminal!.y + terminal!.height);
-  await shot(page, "session-long-command");
+  // Approval actions remain reachable after wrapping and viewport changes.
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 1024, height: 600 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    const approve = page.locator(".ia-bar").getByRole("button", { name: "批准", exact: true });
+    // Resizing replaces xterm's decoration; retry until the new anchor settles.
+    await expect.poll(() => page.evaluate(() => {
+      const button = document.querySelector<HTMLElement>(".ia-bar .btn.primary");
+      const terminal = document.querySelector(".term-wrap");
+      if (!button || !terminal) return false;
+      button.scrollIntoView({ block: "nearest" });
+      const action = button.getBoundingClientRect();
+      const bounds = terminal.getBoundingClientRect();
+      return action.height > 0 && action.top >= bounds.top && action.bottom <= bounds.bottom;
+    })).toBe(true);
+    await expect(approve).toBeInViewport();
+    await expect.poll(async () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1 && document.documentElement.scrollHeight <= innerHeight + 1)).toBe(true);
+    await shot(page, `session-long-command-${viewport.width}`);
+  }
   await page.locator(".ia-bar").getByRole("button", { name: "拒绝", exact: true }).click();
   await expect(page.locator(".inline-approval")).toHaveCount(0);
   await page.request.post(`/api/sessions/${id}/terminate`);
