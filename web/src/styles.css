@@ -261,6 +261,7 @@ td.pattern { max-width: 280px; overflow-wrap: anywhere; }
 .session-body { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 16px; align-items: start; flex: 1; }
 .session-body.no-panel { grid-template-columns: minmax(0, 1fr); }
 .session-notice { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.share-hint { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12.5px; color: #8a5a00; background: var(--amber-soft); border: 1px solid #f1dfa6; border-radius: var(--radius); padding: 6px 10px; margin-bottom: 10px; }
 .side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .side .panel-body { padding: 12px 14px; }
 @media (max-width: 1100px) {

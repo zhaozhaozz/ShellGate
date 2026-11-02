@@ -64,6 +64,13 @@ export function SessionView() {
   const upsertOp = useCallback((op: Op) => setOps((xs) => (xs.some((x) => x.id === op.id) ? xs.map((x) => (x.id === op.id ? op : x)) : [op, ...xs])), []);
   const onNotice = useCallback((level: "info" | "warn", text: string) => toast(text, level === "warn" ? "warn" : "ok"), [toast]);
 
+  // A new session starts under human control; agents get "human_in_control"
+  // until the human hands input over, so the share flow offers it right away.
+  const release = async () => {
+    try { setSession(await post<Session>(`/api/sessions/${encodeURIComponent(id)}/control`, { action: "release" })); toast("已交还给 Agent"); return true; }
+    catch (e) { toast(errMsg(e), "err"); return false; }
+  };
+  const humanHolds = !!session && session.state === "running" && session.controller === "human";
   const take = async () => {
     try { setSession(await post<Session>(`/api/sessions/${encodeURIComponent(id)}/control`, { action: "take" })); toast("已接管"); } catch (e) { toast(errMsg(e), "err"); }
   };
@@ -146,6 +153,9 @@ export function SessionView() {
             <div className="panel">
               <div className="panel-head"><h2>共享授权</h2><button className="btn sm primary" onClick={createGrant} disabled={creating || !session || session.state === "terminated"}>{creating ? "创建中…" : "创建授权"}</button></div>
               <div className="panel-body">
+                {humanHolds && activeGrants.length > 0 && !session?.sensitive && (
+                  <div className="share-hint">输入控制权在你这里，Agent 提交的命令会被拒绝。<button className="btn sm" onClick={release}>交还给 Agent</button></div>
+                )}
                 {grants.length === 0 ? <div className="note">还没有把这个会话共享给 Agent。点击「创建授权」立即生成令牌；能力、审批和有效期可以随后在这里修改。</div>
                   : (showEndedGrants ? grants : activeGrants).map((g) => (
                     <GrantEditor key={g.id} grant={g} compact onChanged={() => { loadGrants(); loadSession(); }} onRevoke={revoke} onDelete={removeGrant} />
@@ -181,8 +191,11 @@ export function SessionView() {
       </div>
 
       {created && (
-        <Modal title={`已为 ${created.grant.agent_name} 创建授权`} onClose={() => setCreated(null)} wide foot={<button className="btn primary" onClick={() => setCreated(null)}>完成</button>}>
+        <Modal title={`已为 ${created.grant.agent_name} 创建授权`} onClose={() => setCreated(null)} wide foot={humanHolds && !session?.sensitive
+          ? <><button className="btn" onClick={() => setCreated(null)}>完成，稍后交还</button><button className="btn primary" onClick={async () => { if (await release()) setCreated(null); }}>交还给 Agent 并完成</button></>
+          : <button className="btn primary" onClick={() => setCreated(null)}>完成</button>}>
           <p className="sub" style={{ marginTop: 0 }}>能力、审批与有效期可在会话侧栏随时修改。</p>
+          {humanHolds && <div className="warn" style={{ marginBottom: 10 }}>现在输入控制权在你这里：Agent 能看到输出，但提交的命令会被拒绝，直到你交还给 Agent。之后随时可以在「控制」里接管。</div>}
           <Ticket result={created} />
         </Modal>
       )}
