@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/self/shell_permission/shellpolicy"
 	"github.com/self/shellgate/internal/model"
 	"github.com/self/shellgate/internal/policy"
 	"github.com/self/shellgate/internal/secret"
@@ -424,56 +425,12 @@ func (s *Service) DeleteGrant(id string) error {
 	return nil
 }
 
-// ---- policy rules & settings ----
+// ---- command policy ----
 
+// ListRules returns the temporary approvals ("放行 30 分钟").
 func (s *Service) ListRules() ([]model.Rule, error) { return s.store.ListRules() }
 
-func (s *Service) CreateRule(r model.Rule) (model.Rule, error) {
-	r.ID = secret.RandomID("rule_")
-	r.Source = "policy"
-	r.CreatedAt = time.Now()
-	if r.Kind == "*" {
-		r.Kind = ""
-	}
-	if err := policy.Validate(r); err != nil {
-		return r, errf(400, "invalid", "%v", err)
-	}
-	if err := s.store.PutRule(r); err != nil {
-		return r, err
-	}
-	s.reloadPolicy()
-	s.Audit(model.AuditEvent{Type: "rule.create", Agent: "human", Detail: map[string]any{"rule": r}})
-	s.publish(Event{Kind: "rule", ID: r.ID})
-	return s.store.GetRule(r.ID)
-}
-
-func (s *Service) UpdateRule(id string, r model.Rule) (model.Rule, error) {
-	old, err := s.store.GetRule(id)
-	if errors.Is(err, store.ErrNotFound) {
-		return r, ErrNotFound
-	}
-	if err != nil {
-		return r, err
-	}
-	r.ID, r.Source, r.CreatedAt = old.ID, old.Source, old.CreatedAt
-	if r.ExpiresAt == nil {
-		r.ExpiresAt = old.ExpiresAt
-	}
-	if r.Kind == "*" {
-		r.Kind = ""
-	}
-	if err := policy.Validate(r); err != nil {
-		return r, errf(400, "invalid", "%v", err)
-	}
-	if err := s.store.PutRule(r); err != nil {
-		return r, err
-	}
-	s.reloadPolicy()
-	s.Audit(model.AuditEvent{Type: "rule.update", Agent: "human", Detail: map[string]any{"rule": r}})
-	s.publish(Event{Kind: "rule", ID: r.ID})
-	return s.store.GetRule(r.ID)
-}
-
+// DeleteRule revokes a temporary approval.
 func (s *Service) DeleteRule(id string) error {
 	if _, err := s.store.GetRule(id); errors.Is(err, store.ErrNotFound) {
 		return ErrNotFound
@@ -487,28 +444,249 @@ func (s *Service) DeleteRule(id string) error {
 	return nil
 }
 
-type PolicyTest struct {
-	Command   string       `json:"command"`
-	Agent     string       `json:"agent"`
-	SessionID string       `json:"session_id"`
-	Kind      model.OpKind `json:"kind"`
+// PolicyView is the command policy page: the rule file and, for every
+// category of the simple settings, the effect in force.
+type PolicyView struct {
+	RuleFile        string         `json:"rule_file"`         // text in effect (the built-in default when not customized)
+	Custom          bool           `json:"custom"`            // a rule file was saved
+	DefaultRuleFile string         `json:"default_rule_file"` // built-in default, for "restore default"
+	Categories      []CategoryView `json:"categories"`
+	LoadError       string         `json:"load_error,omitempty"` // the saved rule file no longer compiles; the built-in default is used
+	UpdatedAt       *time.Time     `json:"updated_at,omitempty"`
 }
 
-func (s *Service) TestPolicy(t PolicyTest) model.Decision {
+type CategoryView struct {
+	policy.Category
+	Defined    bool         `json:"defined"`               // the rule file defines this action
+	Effect     model.Action `json:"effect,omitempty"`      // in force: the simple setting, else the file's
+	FileEffect model.Action `json:"file_effect,omitempty"` // as written in the rule file
+	Rules      int          `json:"rules"`                 // rules using the action
+}
+
+func (s *Service) GetPolicy() (PolicyView, error) {
+	cp, _, err := s.store.LoadCommandPolicy()
+	if err != nil {
+		return PolicyView{}, err
+	}
+	return s.policyView(cp), nil
+}
+
+func (s *Service) policyView(cp model.CommandPolicy) PolicyView {
+	v := PolicyView{Custom: strings.TrimSpace(cp.RuleFile) != "", DefaultRuleFile: string(shellpolicy.DefaultYAML()), UpdatedAt: cp.UpdatedAt}
+	v.RuleFile = cp.RuleFile
+	if !v.Custom {
+		v.RuleFile = v.DefaultRuleFile
+	}
+	c, err := policy.Compile(cp)
+	if err != nil {
+		v.LoadError = err.Error()
+		c = s.policy.Compiled()
+	}
+	for _, cat := range policy.Categories {
+		cv := CategoryView{Category: cat}
+		if a, ok := c.File.Action(cat.Action); ok {
+			cv.Defined, cv.FileEffect, cv.Rules = true, model.Action(a.Effect), a.Rules
+			cv.Effect = cv.FileEffect
+			if e, ok := cp.Categories[cat.Action]; ok {
+				cv.Effect = e
+			}
+		}
+		v.Categories = append(v.Categories, cv)
+	}
+	return v
+}
+
+// UpdateCategories saves simple settings: action → allow / ask / deny.
+// Categories the rule file does not define cannot be set.
+func (s *Service) UpdateCategories(in map[string]model.Action) (PolicyView, error) {
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
+	cp, _, err := s.store.LoadCommandPolicy()
+	if err != nil {
+		return PolicyView{}, err
+	}
+	c, err := policy.Compile(cp)
+	if err != nil {
+		return PolicyView{}, errf(409, "invalid", "规则文件无法加载，请先修复规则文件：%v", err)
+	}
+	if cp.Categories == nil {
+		cp.Categories = map[string]model.Action{}
+	}
+	for action, eff := range in {
+		if !policy.IsCategory(action) {
+			return PolicyView{}, errf(400, "invalid", "未知类别 %q", action)
+		}
+		if _, ok := c.File.Action(action); !ok {
+			return PolicyView{}, errf(400, "invalid", "规则文件中未定义 %q，不能设置", action)
+		}
+		switch eff {
+		case model.ActionAllow, model.ActionAsk, model.ActionDeny:
+		default:
+			return PolicyView{}, errf(400, "invalid", "%s: action must be allow, ask or deny", action)
+		}
+		cp.Categories[action] = eff
+	}
+	return s.savePolicy(cp, map[string]any{"categories": in})
+}
+
+// UpdateRuleFile saves a rule file after validating it. Saving the built-in
+// default text clears the customization.
+func (s *Service) UpdateRuleFile(text string) (PolicyView, error) {
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
+	cp, _, err := s.store.LoadCommandPolicy()
+	if err != nil {
+		return PolicyView{}, err
+	}
+	if strings.TrimSpace(text) == strings.TrimSpace(string(shellpolicy.DefaultYAML())) {
+		text = ""
+	}
+	cp.RuleFile = text
+	if _, err := policy.Compile(cp); err != nil {
+		return PolicyView{}, errf(400, "invalid", "规则文件无效：%v", err)
+	}
+	return s.savePolicy(cp, map[string]any{"rule_file_bytes": len(text), "custom": text != ""})
+}
+
+func (s *Service) savePolicy(cp model.CommandPolicy, detail map[string]any) (PolicyView, error) {
+	now := time.Now()
+	cp.UpdatedAt = &now
+	if err := s.store.SaveCommandPolicy(cp); err != nil {
+		return PolicyView{}, err
+	}
+	s.reloadPolicy()
+	s.Audit(model.AuditEvent{Type: "policy.update", Agent: "human", Detail: detail})
+	s.publish(Event{Kind: "policy"})
+	return s.policyView(cp), nil
+}
+
+// GetConnectionPolicy returns the whitelist and sensitive paths of a
+// connection, or of ad-hoc local sessions for model.AdhocPolicyID.
+func (s *Service) GetConnectionPolicy(id string) (model.ConnectionPolicy, error) {
+	if err := s.checkPolicyConnection(id); err != nil {
+		return model.ConnectionPolicy{}, err
+	}
+	return s.store.GetConnectionPolicy(id)
+}
+
+type ConnectionPolicyInput struct {
+	WritableDirs   []string `json:"writable_dirs"`
+	SensitivePaths []string `json:"sensitive_paths"`
+}
+
+func (s *Service) UpdateConnectionPolicy(id string, in ConnectionPolicyInput) (model.ConnectionPolicy, error) {
+	if err := s.checkPolicyConnection(id); err != nil {
+		return model.ConnectionPolicy{}, err
+	}
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
+	cp, err := s.store.GetConnectionPolicy(id)
+	if err != nil {
+		return cp, err
+	}
+	cp.WritableDirs, cp.SensitivePaths = in.WritableDirs, in.SensitivePaths
+	if err := policy.ValidateConnectionPolicy(&cp); err != nil {
+		return cp, errf(400, "invalid", "%v", err)
+	}
+	if err := s.store.PutConnectionPolicy(cp); err != nil {
+		return cp, err
+	}
+	s.Audit(model.AuditEvent{Type: "connection_policy.update", Agent: "human", Detail: map[string]any{"connection_id": id, "writable_dirs": cp.WritableDirs, "sensitive_paths": cp.SensitivePaths}})
+	s.publish(Event{Kind: "policy", ID: id})
+	return s.store.GetConnectionPolicy(id)
+}
+
+func (s *Service) checkPolicyConnection(id string) error {
+	if id == model.AdhocPolicyID {
+		return nil
+	}
+	_, err := s.GetConnection(id)
+	return err
+}
+
+// recordStartDir remembers where a connection's shell starts (and its
+// HOME), for the "起始目录可写" template. Called from session updates.
+func (s *Service) recordStartDir(v model.Session) {
+	if v.StartDir == "" {
+		return
+	}
+	id := v.ConnectionID
+	if id == "" {
+		id = model.AdhocPolicyID
+	}
+	s.startMu.Lock()
+	seen := s.startDirs[id] == v.StartDir+"\x00"+v.Home
+	s.startDirs[id] = v.StartDir + "\x00" + v.Home
+	s.startMu.Unlock()
+	if seen {
+		return
+	}
+	s.async(func() {
+		s.policyMu.Lock()
+		defer s.policyMu.Unlock()
+		cp, err := s.store.GetConnectionPolicy(id)
+		if err != nil || cp.StartDir == v.StartDir && cp.Home == v.Home {
+			return
+		}
+		cp.StartDir, cp.Home = v.StartDir, v.Home
+		if err := s.store.PutConnectionPolicy(cp); err == nil {
+			s.publish(Event{Kind: "policy", ID: id})
+		}
+	})
+}
+
+type PolicyTest struct {
+	Command      string       `json:"command"`
+	Kind         model.OpKind `json:"kind"`
+	ConnectionID string       `json:"connection_id"` // empty or "adhoc": ad-hoc local sessions
+	Cwd          string       `json:"cwd"`           // directory the command starts in; empty = unknown
+	Home         string       `json:"home"`          // empty: the HOME the connection's shell reported
+	Agent        string       `json:"agent"`
+}
+
+type PolicyTestResult struct {
+	Decision model.Decision      `json:"decision"`
+	Result   *shellpolicy.Result `json:"result,omitempty"`
+	Env      PolicyTestEnv       `json:"env"`
+}
+
+// PolicyTestEnv is the environment the test command was judged in.
+type PolicyTestEnv struct {
+	Cwd            string   `json:"cwd"`
+	Home           string   `json:"home"`
+	WritableDirs   []string `json:"writable_dirs"`
+	SensitivePaths []string `json:"sensitive_paths"`
+}
+
+// TestPolicy judges a command like an agent submission on a session of the
+// given connection, and returns the shell-policy trace.
+func (s *Service) TestPolicy(t PolicyTest) (PolicyTestResult, error) {
 	if t.Kind == "" {
 		t.Kind = model.OpExec
 	}
-	return s.policy.Evaluate(policy.Input{Kind: t.Kind, Command: t.Command, AgentName: t.Agent, SessionID: t.SessionID})
+	id := t.ConnectionID
+	if id == "" {
+		id = model.AdhocPolicyID
+	}
+	conn, err := s.GetConnectionPolicy(id)
+	if err != nil {
+		return PolicyTestResult{}, err
+	}
+	if t.Home == "" {
+		t.Home = conn.Home
+	}
+	in := policy.Input{Kind: t.Kind, Command: t.Command, AgentName: t.Agent, Cwd: t.Cwd, Home: t.Home, Conn: conn}
+	dec, res := s.policy.Explain(in)
+	env := policy.Env(in)
+	return PolicyTestResult{Decision: dec, Result: res, Env: PolicyTestEnv{Cwd: env.Cwd, Home: env.Home, WritableDirs: env.WritableDirs, SensitivePaths: env.SensitivePaths}}, nil
 }
 
 func (s *Service) UpdateSettings(in model.Settings) (model.Settings, error) {
 	def := model.DefaultSettings()
-	for _, a := range []*model.Action{&in.DefaultExecAction, &in.DefaultInteractAction} {
-		switch *a {
-		case model.ActionAllow, model.ActionAsk, model.ActionDeny:
-		default:
-			return in, errf(400, "invalid", "action must be allow, ask or deny")
-		}
+	switch in.DefaultInteractAction {
+	case model.ActionAllow, model.ActionAsk, model.ActionDeny:
+	default:
+		return in, errf(400, "invalid", "action must be allow, ask or deny")
 	}
 	if in.MaxInteractiveSeconds <= 0 {
 		in.MaxInteractiveSeconds = def.MaxInteractiveSeconds

@@ -98,9 +98,13 @@ func New(svc *service.Service, mcpHandler http.Handler, static fs.FS, logger *sl
 	human.HandleFunc("PATCH /grants/{id}", a.updateGrant)
 	human.HandleFunc("POST /grants/{id}/revoke", a.revokeGrant)
 	human.HandleFunc("DELETE /grants/{id}", a.deleteGrant)
+	human.HandleFunc("GET /policy", a.getPolicy)
+	human.HandleFunc("PUT /policy/categories", a.putCategories)
+	human.HandleFunc("PUT /policy/rule-file", a.putRuleFile)
+	human.HandleFunc("DELETE /policy/rule-file", a.resetRuleFile)
+	human.HandleFunc("GET /policy/connections/{id}", a.getConnectionPolicy)
+	human.HandleFunc("PUT /policy/connections/{id}", a.putConnectionPolicy)
 	human.HandleFunc("GET /policy/rules", a.listRules)
-	human.HandleFunc("POST /policy/rules", a.createRule)
-	human.HandleFunc("PUT /policy/rules/{id}", a.updateRule)
 	human.HandleFunc("DELETE /policy/rules/{id}", a.deleteRule)
 	human.HandleFunc("POST /policy/test", a.testPolicy)
 	human.HandleFunc("GET /settings", a.getSettings)
@@ -840,34 +844,6 @@ func (a *API) listRules(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, list)
 }
 
-func (a *API) createRule(w http.ResponseWriter, r *http.Request) {
-	var in model.Rule
-	if err := decode(r, &in); err != nil {
-		writeErr(w, err)
-		return
-	}
-	out, err := a.svc.CreateRule(in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, 201, out)
-}
-
-func (a *API) updateRule(w http.ResponseWriter, r *http.Request) {
-	var in model.Rule
-	if err := decode(r, &in); err != nil {
-		writeErr(w, err)
-		return
-	}
-	out, err := a.svc.UpdateRule(r.PathValue("id"), in)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, 200, out)
-}
-
 func (a *API) deleteRule(w http.ResponseWriter, r *http.Request) {
 	if err := a.svc.DeleteRule(r.PathValue("id")); err != nil {
 		writeErr(w, err)
@@ -882,7 +858,85 @@ func (a *API) testPolicy(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, 200, a.svc.TestPolicy(in))
+	out, err := a.svc.TestPolicy(in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, out)
+}
+
+func (a *API) getPolicy(w http.ResponseWriter, r *http.Request) {
+	out, err := a.svc.GetPolicy()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, out)
+}
+
+func (a *API) putCategories(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Categories map[string]model.Action `json:"categories"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	out, err := a.svc.UpdateCategories(in.Categories)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, out)
+}
+
+func (a *API) putRuleFile(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		RuleFile string `json:"rule_file"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	out, err := a.svc.UpdateRuleFile(in.RuleFile)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, out)
+}
+
+func (a *API) resetRuleFile(w http.ResponseWriter, r *http.Request) {
+	out, err := a.svc.UpdateRuleFile("")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, out)
+}
+
+func (a *API) getConnectionPolicy(w http.ResponseWriter, r *http.Request) {
+	out, err := a.svc.GetConnectionPolicy(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, out)
+}
+
+func (a *API) putConnectionPolicy(w http.ResponseWriter, r *http.Request) {
+	var in service.ConnectionPolicyInput
+	if err := decode(r, &in); err != nil {
+		writeErr(w, err)
+		return
+	}
+	out, err := a.svc.UpdateConnectionPolicy(r.PathValue("id"), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, out)
 }
 
 func (a *API) getSettings(w http.ResponseWriter, r *http.Request) {

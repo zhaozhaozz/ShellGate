@@ -87,12 +87,20 @@ func (p Principal) Label() string {
 }
 
 type Service struct {
-	cfg     config.Config
-	store   *store.Store
-	box     *secret.Box
-	policy  *policy.Engine
-	logger  *slog.Logger
-	version string
+	cfg    config.Config
+	store  *store.Store
+	box    *secret.Box
+	policy *policy.Engine
+	// policyMu serializes command-policy writes; policyErr reports a stored
+	// rule file that no longer compiles (the built-in default is used).
+	policyMu  sync.Mutex
+	policyErr string
+	// startDirs caches the start directory last stored per connection
+	// policy, so session updates only write when it changes.
+	startMu   sync.Mutex
+	startDirs map[string]string
+	logger    *slog.Logger
+	version   string
 
 	mu       sync.RWMutex
 	sessions map[string]*session.Session
@@ -120,26 +128,31 @@ func New(cfg config.Config, st *store.Store, box *secret.Box, version string, lo
 	if err != nil {
 		return nil, err
 	}
-	n, err := st.CountRules()
-	if err != nil {
+	// Commands are judged by shell-policy; the regexp rules of the former
+	// engine are dropped, only temporary approvals stay.
+	if n, err := st.DeletePolicyRules(); err != nil {
 		return nil, err
-	}
-	if n == 0 {
-		for _, r := range policy.SeedRules(time.Now()) {
-			if err := st.PutRule(r); err != nil {
-				return nil, err
-			}
-		}
+	} else if n > 0 {
+		logger.Info("removed regexp policy rules (replaced by shell-policy)", "rules", n)
 	}
 	rules, err := st.ListRules()
 	if err != nil {
 		return nil, err
 	}
+	cp, _, err := st.LoadCommandPolicy()
+	if err != nil {
+		return nil, err
+	}
+	eng, perr := policy.New(cp, rules, settings)
+	if perr != nil {
+		logger.Error("stored command policy is invalid; using the built-in default", "err", perr)
+	}
 	_ = st.MarkAllSessionsEnded()
 	s := &Service{
-		cfg: cfg, store: st, box: box, policy: policy.New(rules, settings), logger: logger, version: version,
+		cfg: cfg, store: st, box: box, policy: eng, policyErr: errString(perr), logger: logger, version: version,
 		sessions: map[string]*session.Session{}, attempts: map[string]*attempt{}, subs: map[chan Event]struct{}{},
 		work: make(chan func(), 8192), cookies: map[string]time.Time{}, failures: map[string][]time.Time{},
+		startDirs: map[string]string{},
 	}
 	if err := s.initPassword(); err != nil {
 		return nil, err
@@ -195,6 +208,7 @@ type sink struct{ s *Service }
 
 func (k sink) SessionChanged(v model.Session) {
 	k.s.async(func() { _ = k.s.store.PutSession(v) })
+	k.s.recordStartDir(v)
 	k.s.publish(Event{Kind: "session", ID: v.ID, SessionID: v.ID})
 }
 
@@ -243,6 +257,7 @@ func (s *Service) publish(e Event) {
 
 // ---- policy ----
 
+// reloadPolicy rereads temporary approvals, settings and the command policy.
 func (s *Service) reloadPolicy() {
 	rules, err := s.store.ListRules()
 	if err != nil {
@@ -254,7 +269,21 @@ func (s *Service) reloadPolicy() {
 		s.logger.Error("load settings", "err", err)
 		return
 	}
-	s.policy.Reload(rules, settings)
+	cp, _, err := s.store.LoadCommandPolicy()
+	if err != nil {
+		s.logger.Error("load command policy", "err", err)
+		return
+	}
+	if err := s.policy.Reload(cp, rules, settings); err != nil {
+		s.logger.Error("command policy does not compile", "err", err)
+	}
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 func (s *Service) Settings() model.Settings { return s.policy.Settings() }

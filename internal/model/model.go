@@ -178,6 +178,7 @@ type Session struct {
 	Integration      string       `json:"integration"`         // "pending" | "prompt" | "suffix"
 	Cwd              string       `json:"cwd,omitempty"`       // last directory reported by the shell hook
 	StartDir         string       `json:"start_dir,omitempty"` // first directory reported by this shell
+	Home             string       `json:"home,omitempty"`      // HOME reported by this shell
 	Cols             int          `json:"cols"`
 	Rows             int          `json:"rows"`
 	Viewers          int          `json:"viewers"` // connected human terminals
@@ -189,9 +190,15 @@ type Session struct {
 
 type Decision struct {
 	Action Action `json:"action"`
-	RuleID string `json:"rule_id,omitempty"`
+	RuleID string `json:"rule_id,omitempty"` // shell-policy rule, or the temporary approval rule
 	Reason string `json:"reason"`
-	Source string `json:"source"` // "rule" | "default" | "grant" | "approval"
+	Source string `json:"source"` // "policy" | "default" | "grant" | "approval"
+	// Category is the shell-policy action that decided, e.g. ask_privilege
+	// (see policy.Categories); "default" when no rule decided.
+	Category string `json:"category,omitempty"`
+	// Cwd is the directory relative paths were resolved against; empty when
+	// the shell's directory was unknown at submission.
+	Cwd string `json:"cwd,omitempty"`
 }
 
 // Op is one agent operation. Its command/message is immutable after creation;
@@ -226,7 +233,7 @@ type Grant struct {
 	SessionID       string       `json:"session_id"`
 	AgentName       string       `json:"agent_name"`
 	Capabilities    []Capability `json:"capabilities"`
-	RequireApproval bool         `json:"require_approval"` // every exec/interact goes to the human unless a deny rule matches
+	RequireApproval bool         `json:"require_approval"` // every exec/interact goes to the human unless the command policy denies it
 	Note            string       `json:"note,omitempty"`
 	SSHPublicKey    string       `json:"ssh_public_key,omitempty"` // optional: authenticate the agent's SSH client by key instead of token
 	ExpiresAt       *time.Time   `json:"expires_at,omitempty"`
@@ -245,9 +252,9 @@ func (g *Grant) Has(c Capability) bool {
 	return false
 }
 
-// Rule is one entry of the ordered policy chain. Empty Agent/SessionID/Kind
-// mean "any". Pattern is an RE2 regexp matched against the command (exec) or
-// the reason (interact); empty matches everything.
+// Rule is a temporary allow created by "放行 30 分钟" on an approval. It
+// matches the exact command (Pattern is an anchored RE2 regexp; empty for an
+// interact request) of one agent in one session until it expires.
 type Rule struct {
 	ID        string     `json:"id"`
 	Order     int        `json:"order"`
@@ -259,13 +266,44 @@ type Rule struct {
 	Action    Action     `json:"action"`
 	Reason    string     `json:"reason"`
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
-	Source    string     `json:"source"` // "policy" (managed by the user) | "approval" (temporary, created from an approval)
+	Source    string     `json:"source"` // always "approval"
 	CreatedAt time.Time  `json:"created_at"`
 }
 
+// CommandPolicy is the global command-review configuration: a shell-policy
+// rule file (empty = the built-in default) and the simple settings, which set
+// the effect of each category, i.e. of the rule file's action of that name.
+type CommandPolicy struct {
+	RuleFile   string            `json:"rule_file,omitempty"`
+	Categories map[string]Action `json:"categories,omitempty"`
+	UpdatedAt  *time.Time        `json:"updated_at,omitempty"`
+}
+
+// ConnectionPolicy is the part of the command policy each connection sets
+// for itself. Ad-hoc local sessions share the one stored as AdhocPolicyID.
+type ConnectionPolicy struct {
+	ConnectionID string `json:"connection_id"`
+	// WritableDirs (the whitelist): reads, writes and deletes inside are
+	// auto-allowed, except sensitive files, sudo, remote/container commands
+	// and deletes with dynamic arguments. Absolute or ~/ paths.
+	WritableDirs []string `json:"writable_dirs"`
+	// SensitivePaths are added to shell-policy's built-in sensitive paths:
+	// path prefixes or globs such as ~/.aws/ or *.key.
+	SensitivePaths []string `json:"sensitive_paths"`
+	// StartDir is the first directory the last shell of this connection
+	// reported; it backs the "起始目录可写" template.
+	StartDir string `json:"start_dir,omitempty"`
+	// Home is the HOME that shell reported (for ~ in tests and templates).
+	Home      string     `json:"home,omitempty"`
+	UpdatedAt *time.Time `json:"updated_at,omitempty"`
+}
+
+// AdhocPolicyID keys the ConnectionPolicy of local sessions started without
+// a saved connection.
+const AdhocPolicyID = "adhoc"
+
 type Settings struct {
-	DefaultExecAction     Action `json:"default_exec_action"`     // when no rule matches an exec op
-	DefaultInteractAction Action `json:"default_interact_action"` // when no rule matches an interact request
+	DefaultInteractAction Action `json:"default_interact_action"` // interact requests (exec ops are decided by the command policy)
 	MaxInteractiveSeconds int    `json:"max_interactive_seconds"`
 	AuditRetentionDays    int    `json:"audit_retention_days"`
 	OutputBufferBytes     int    `json:"output_buffer_bytes"` // scrollback shared with rejoining clients
@@ -274,7 +312,6 @@ type Settings struct {
 
 func DefaultSettings() Settings {
 	return Settings{
-		DefaultExecAction:     ActionAllow,
 		DefaultInteractAction: ActionAsk,
 		MaxInteractiveSeconds: 3600,
 		AuditRetentionDays:    90,

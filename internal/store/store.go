@@ -59,6 +59,8 @@ CREATE TABLE IF NOT EXISTS rules (
   session_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT '', pattern TEXT NOT NULL DEFAULT '',
   action TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', expires_at TEXT, source TEXT NOT NULL DEFAULT 'policy',
   created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS connection_policies (
+  id TEXT PRIMARY KEY, config TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ops (
   id TEXT PRIMARY KEY, session_id TEXT NOT NULL, grant_id TEXT NOT NULL, agent_name TEXT NOT NULL, kind TEXT NOT NULL,
   command TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, decision TEXT,
@@ -133,6 +135,65 @@ func (s *Store) LoadSettings() (model.Settings, error) {
 func (s *Store) SaveSettings(st model.Settings) error {
 	b, _ := json.Marshal(st)
 	return s.SetSetting("settings", string(b))
+}
+
+// ---- command policy ----
+
+// LoadCommandPolicy returns the stored rule file and simple settings; ok is
+// false when nothing was saved yet.
+func (s *Store) LoadCommandPolicy() (model.CommandPolicy, bool, error) {
+	var cp model.CommandPolicy
+	v, ok := s.GetSetting("command_policy")
+	if !ok {
+		return cp, false, nil
+	}
+	err := json.Unmarshal([]byte(v), &cp)
+	return cp, true, err
+}
+
+func (s *Store) SaveCommandPolicy(cp model.CommandPolicy) error {
+	b, _ := json.Marshal(cp)
+	return s.SetSetting("command_policy", string(b))
+}
+
+// GetConnectionPolicy returns the policy stored for a connection (or
+// model.AdhocPolicyID); a missing row is an empty policy.
+func (s *Store) GetConnectionPolicy(id string) (model.ConnectionPolicy, error) {
+	cp := model.ConnectionPolicy{ConnectionID: id, WritableDirs: []string{}, SensitivePaths: []string{}}
+	var cfg, updated string
+	err := s.db.QueryRow(`SELECT config, updated_at FROM connection_policies WHERE id=?`, id).Scan(&cfg, &updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return cp, nil
+	}
+	if err != nil {
+		return cp, err
+	}
+	if err := json.Unmarshal([]byte(cfg), &cp); err != nil {
+		return cp, err
+	}
+	cp.ConnectionID = id
+	t := mustTS(updated)
+	cp.UpdatedAt = &t
+	if cp.WritableDirs == nil {
+		cp.WritableDirs = []string{}
+	}
+	if cp.SensitivePaths == nil {
+		cp.SensitivePaths = []string{}
+	}
+	return cp, nil
+}
+
+func (s *Store) PutConnectionPolicy(cp model.ConnectionPolicy) error {
+	cp.UpdatedAt = nil
+	b, _ := json.Marshal(cp)
+	_, err := s.db.Exec(`INSERT INTO connection_policies(id,config,updated_at) VALUES(?,?,?)
+		ON CONFLICT(id) DO UPDATE SET config=excluded.config, updated_at=excluded.updated_at`, cp.ConnectionID, string(b), ts(time.Now()))
+	return err
+}
+
+func (s *Store) DeleteConnectionPolicy(id string) error {
+	_, err := s.db.Exec(`DELETE FROM connection_policies WHERE id=?`, id)
+	return err
 }
 
 // ---- web sessions (login cookies survive restarts) ----
@@ -312,9 +373,12 @@ func (s *Store) GetCredential(id string) ([]byte, error) {
 	return b, err
 }
 
+// DeleteConnection removes a connection together with its command policy.
 func (s *Store) DeleteConnection(id string) error {
-	_, err := s.db.Exec(`DELETE FROM connections WHERE id=?`, id)
-	return err
+	if _, err := s.db.Exec(`DELETE FROM connections WHERE id=?`, id); err != nil {
+		return err
+	}
+	return s.DeleteConnectionPolicy(id)
 }
 
 // ---- sessions (history only) ----
@@ -495,10 +559,14 @@ func (s *Store) DeleteRule(id string) error {
 	return err
 }
 
-func (s *Store) CountRules() (int, error) {
-	var n int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM rules`).Scan(&n)
-	return n, err
+// DeletePolicyRules removes the regexp rules of the former policy engine
+// (seed and user rules); only temporary approvals remain in the table.
+func (s *Store) DeletePolicyRules() (int64, error) {
+	res, err := s.db.Exec(`DELETE FROM rules WHERE source != 'approval'`)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // PurgeExpiredRules removes approval-sourced rules that expired more than a day ago.

@@ -39,6 +39,9 @@ bg() { local f=$1; shift; ( c=0; "$@" >/dev/null 2>&1 || c=$?; echo "$c" > "$f" 
 # --- human login & session
 check "bad password rejected" "$(curl -s -c "$CJ" -H "$J" -d '{"password":"wrong"}' -o /dev/null -w '%{http_code}' "$B/api/login")" 401
 curl -s -c "$CJ" -H "$J" -d '{"password":"smokepass"}' -o /dev/null "$B/api/login"
+# The flow checks below run assorted commands (tr, sleep, cut ...): let the
+# default rule allow what no category decides; the policy section tests asks.
+check "default rule set to allow" "$(human -X PUT -d '{"categories":{"default":"allow"}}' -o /dev/null -w '%{http_code}' "$B/api/policy/categories")" 200
 SID=$(human -d '{"name":"smoke","kind":"local","local":{"shell":"/bin/bash"}}' "$B/api/sessions" | jq "d['session']['id']")
 sleep 1.5
 check "bash integration detected" "$(human "$B/api/sessions/$SID" | jq "d['integration']")" prompt
@@ -70,6 +73,25 @@ check "temp approval creates rule" "$(human "$B/api/policy/rules" | jq "len([r f
 check "temp rule allows same command" "$($S exec 'sudo -n true' >/dev/null 2>&1; echo $?)" 1
 check "temp rule does not cover other command" "$($S exec --wait 1 'sudo -n id' >/dev/null 2>&1; echo $?)" 124
 human -d '{}' "$B/api/ops/$(pending)/cancel" >/dev/null
+
+# --- command policy: whitelist, cd tracking, sensitive files, categories, rule file
+WORK=$PWD/$DIR/work; mkdir -p "$WORK"
+check "session reports its directory" "$(human "$B/api/sessions/$SID" | jq "d['cwd']")" /tmp
+check "whitelist saved without duplicates" "$(human -X PUT -d "{\"writable_dirs\":[\"$WORK/\",\"$WORK\"],\"sensitive_paths\":[\"*.key\",\"*.key\"]}" "$B/api/policy/connections/adhoc" | jq "(len(d['writable_dirs']), len(d['sensitive_paths']))")" "(1, 1)"
+check "relative whitelist dir rejected" "$(human -X PUT -d '{"writable_dirs":["rel/dir"]}' -o /dev/null -w '%{http_code}' "$B/api/policy/connections/adhoc")" 400
+check "write and delete inside whitelist run" "$($S exec "cd $WORK && touch a.txt && rm a.txt" >/dev/null 2>&1; echo $?)" 0
+check "relative delete after cd /etc asks" "$($S exec --wait 1 'cd /etc && rm -f passwd' >/dev/null 2>&1; echo $?)" 124
+OP=$(pending); check "approval card carries the category" "$(human "$B/api/ops/$OP" | jq "d['decision']['category']")" ask_write_outside_writable
+human -d '{"reason":"no"}' "$B/api/ops/$OP/deny" >/dev/null
+check "sensitive file inside whitelist asks" "$($S exec --wait 1 "cat $WORK/.env" >/dev/null 2>&1; echo $?)" 124
+human -d '{}' "$B/api/ops/$(pending)/cancel" >/dev/null
+check "policy test explains the decision" "$(human -d "{\"command\":\"rm build/x\",\"cwd\":\"$WORK\"}" "$B/api/policy/test" | jq "(d['decision']['action'], d['result']['rule_id'])")" "('allow', 'allow-writable-dir-mutation')"
+check "policy test shows sudo category" "$(human -d '{"command":"sudo ls"}' "$B/api/policy/test" | jq "d['decision']['category']")" ask_privilege
+human -X PUT -d '{"categories":{"default":"deny"}}' "$B/api/policy/categories" >/dev/null
+check "default rule change applies at once" "$($S exec 'make -v' >/dev/null 2>&1; echo $?)" 126
+human -X PUT -d '{"categories":{"default":"allow"}}' "$B/api/policy/categories" >/dev/null
+check "invalid rule file rejected" "$(human -X PUT -d '{"rule_file":"policy:\n  id: x\nrules:\n  - id: r\n    match: {command.prog: ls}\n    action: ask\n"}' "$B/api/policy/rule-file" | jq "d['code']")" invalid
+check "built-in rule file in use" "$(human "$B/api/policy" | jq "(d['custom'], len(d['categories']))")" "(False, 10)"
 
 # --- grants are editable after creation; defaults and ssh snippet
 G2=$(human -d "{\"session_id\":\"$SID\"}" "$B/api/grants")

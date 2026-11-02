@@ -132,22 +132,33 @@ func (s *Service) AgentExec(p Principal, id string, in ExecInput) (model.Op, err
 	if in.Marker != model.MarkerAuto && in.Marker != model.MarkerSuffix {
 		return model.Op{}, errf(400, "invalid", "marker must be auto or suffix")
 	}
-	dec := s.policy.Evaluate(policy.Input{Kind: model.OpExec, Command: cmd, AgentName: p.Grant.AgentName, SessionID: sess.ID(), Grant: p.Grant})
+	conn, err := s.connectionPolicyOf(sess)
+	if err != nil {
+		return model.Op{}, err
+	}
 	op := model.Op{
 		ID: secret.RandomID("op_"), SessionID: sess.ID(), GrantID: p.Grant.ID, AgentName: p.Grant.AgentName, Kind: model.OpExec,
-		Command: cmd, Marker: in.Marker, Timeout: in.Timeout, Decision: &dec, CreatedAt: time.Now(),
+		Command: cmd, Marker: in.Marker, Timeout: in.Timeout, CreatedAt: time.Now(),
 	}
-	switch dec.Action {
-	case model.ActionAllow:
-		op.State = model.OpQueued
-	case model.ActionAsk:
-		op.State = model.OpPendingApproval
-	default:
-		op.State = model.OpDenied
-		op.Error = "policy: " + dec.Reason
-	}
-	out, err := sess.Submit(op)
+	// The decision is made under the session lock, against the directory
+	// the command will start in and the connection's whitelist.
+	out, err := sess.SubmitExec(op, func(st session.PolicyState) model.Decision {
+		return s.policy.Evaluate(policy.Input{
+			Kind: model.OpExec, Command: cmd, AgentName: p.Grant.AgentName, SessionID: sess.ID(), Grant: p.Grant,
+			Cwd: st.Cwd, Home: st.Home, Conn: conn,
+		})
+	})
 	return out, mapSessionErr(err)
+}
+
+// connectionPolicyOf returns the whitelist and sensitive paths that apply
+// to a session: its connection's, or the shared ad-hoc one.
+func (s *Service) connectionPolicyOf(sess *session.Session) (model.ConnectionPolicy, error) {
+	id := sess.ConnectionID()
+	if id == "" {
+		id = model.AdhocPolicyID
+	}
+	return s.store.GetConnectionPolicy(id)
 }
 
 func (s *Service) AgentOp(p Principal, opID string) (model.Op, error) {

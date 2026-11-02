@@ -130,6 +130,10 @@ func New(p Params) *Session {
 	}
 }
 
+// ConnectionID is the saved connection the session was opened from; empty
+// for ad-hoc local shells.
+func (s *Session) ConnectionID() string { return s.connID }
+
 // LocalConfig returns the shell settings an ad-hoc local session was started with.
 func (s *Session) LocalConfig() *model.LocalConfig { return s.local }
 
@@ -148,7 +152,7 @@ func (s *Session) viewLocked() model.Session {
 		ID: s.id, Name: s.name, ConnectionID: s.connID, ConnectionName: s.connName, ShellUser: s.shellUser, Kind: s.kind, Target: s.target,
 		State: s.state, Error: s.lastErr, Controller: s.controller, Mode: s.mode, Sensitive: s.sensitive, Busy: s.busy,
 		QueuedOps: len(s.queue), Integration: s.integration, Cols: s.cols, Rows: s.rows, Viewers: s.viewers,
-		AgentViewers: s.agentViewers, CreatedAt: s.createdAt, EndedAt: s.endedAt, Cwd: s.cwd, StartDir: s.startDir,
+		AgentViewers: s.agentViewers, CreatedAt: s.createdAt, EndedAt: s.endedAt, Cwd: s.cwd, StartDir: s.startDir, Home: s.home,
 	}
 	if s.mode == model.ModeInteractive && !s.interactiveEnd.IsZero() {
 		t := s.interactiveEnd
@@ -748,24 +752,60 @@ func (s *Session) expireInteractive(gen int, end time.Time) {
 func (s *Session) Submit(o model.Op) (model.Op, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.checkSubmitLocked(o); err != nil {
+		return o, err
+	}
+	return s.submitLocked(o), nil
+}
+
+// SubmitExec registers an exec op whose decision decide makes while the
+// session lock is held. The directory and queue it sees are therefore the
+// ones the op is queued behind: no other op or typed line can move the shell
+// between the decision and the submission. decide must not call back into
+// the session.
+func (s *Session) SubmitExec(o model.Op, decide func(PolicyState) model.Decision) (model.Op, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.checkSubmitLocked(o); err != nil {
+		return o, err
+	}
+	dec := decide(s.policyStateLocked())
+	o.Decision = &dec
+	switch dec.Action {
+	case model.ActionAllow:
+		o.State = model.OpQueued
+	case model.ActionAsk:
+		o.State = model.OpPendingApproval
+	default:
+		o.State = model.OpDenied
+		o.Error = "policy: " + dec.Reason
+	}
+	return s.submitLocked(o), nil
+}
+
+func (s *Session) checkSubmitLocked(o model.Op) error {
 	if o.Kind == model.OpExec {
 		for _, c := range o.Command {
 			if c == '\n' || c == '\r' {
-				return o, ErrNoNewline
+				return ErrNoNewline
 			}
 		}
 	}
 	if o.Kind != model.OpAssist {
 		if s.state != model.SessionRunning {
-			return o, ErrNotRunning
+			return ErrNotRunning
 		}
 		if s.sensitive {
-			return o, ErrSensitive
+			return ErrSensitive
 		}
 		if s.controller != model.ControlAgent {
-			return o, ErrHumanInControl
+			return ErrHumanInControl
 		}
 	}
+	return nil
+}
+
+func (s *Session) submitLocked(o model.Op) model.Op {
 	x := &op{Op: o, notify: make(chan struct{})}
 	if x.CreatedAt.IsZero() {
 		x.CreatedAt = time.Now()
@@ -794,7 +834,7 @@ func (s *Session) Submit(o model.Op) (model.Op, error) {
 	}
 	s.opChanged(x)
 	s.changed()
-	return x.Op, nil
+	return x.Op
 }
 
 func (s *Session) enterInteractiveLocked(x *op) {

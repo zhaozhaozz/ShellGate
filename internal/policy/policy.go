@@ -1,55 +1,158 @@
-// Package policy is the deterministic allow/deny/ask engine. It is a policy
-// gate that limits what an agent may submit through ShellGate; it is not a
-// sandbox and makes no claim about what the command does once it runs.
+// Package policy decides exec and interact requests. Commands are judged by
+// shell-policy (github.com/self/shell_permission/shellpolicy): it parses the
+// command, finds the files, network, remote and privilege operations it
+// performs and runs a YAML rule chain. ShellGate adds the per-session parts
+// (working directory, the connection's whitelist and sensitive paths), the
+// grant's "approve every command" flag and temporary approvals.
+//
+// It is a policy gate that limits what an agent may submit through
+// ShellGate; it is not a sandbox and makes no claim about what the command
+// does once it runs.
 package policy
 
 import (
 	"fmt"
+	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/self/shell_permission/shellpolicy"
 	"github.com/self/shellgate/internal/model"
 )
 
+// Category is one line of the simple settings: a named action of the rule
+// file whose effect the user picks (allow / ask / deny).
+type Category struct {
+	Action string `json:"action"`
+	Label  string `json:"label"`
+	Hint   string `json:"hint"`
+}
+
+// Categories lists the simple settings in display order. Each maps to the
+// action of the same name in the rule file (policies/default.yaml of
+// shell_permission defines all of them).
+var Categories = []Category{
+	{"ask_privilege", "提权", "sudo / su / doas / pkexec"},
+	{"ask_write_outside_writable", "写、删、改权限：白名单目录之外", "rm、mv、> 重定向、chmod、git commit…；也包括敏感文件和当前目录未知时的相对路径"},
+	{"deny_destructive", "破坏性操作", "rm -rf 系统路径、git push -f、git clean -fdx、mkfs、写块设备"},
+	{"ask_sensitive_read", "读取敏感文件", ".env、私钥、凭证"},
+	{"deny_secret_exfiltration", "敏感文件外传", "读敏感文件并发往网络"},
+	{"ask_network", "网络访问", "curl / wget / git fetch / git push"},
+	{"ask_remote", "远程或容器内执行", "ssh、docker exec / run、kubectl exec"},
+	{"ask_package_manager", "包管理", "apt / pip / npm install…"},
+	{"deny_inline_eval", "内联脚本", "python -c、node -e…"},
+	{"default", "默认规则", "以上都没判定的命令（make、脚本…）"},
+}
+
+// IsCategory reports whether action is one of the simple settings.
+func IsCategory(action string) bool {
+	for _, c := range Categories {
+		if c.Action == action {
+			return true
+		}
+	}
+	return false
+}
+
+// Input is one request to decide.
 type Input struct {
 	Kind      model.OpKind
 	Command   string // exec: command text; interact: reason
 	AgentName string
 	SessionID string
 	Grant     *model.Grant // may be nil for dry runs
+	// Cwd is the directory the command will start in ("" = unknown) and
+	// Home the shell's HOME, as reported by the session's prompt hook.
+	Cwd, Home string
+	// Conn is the whitelist and sensitive paths of the session's connection.
+	Conn model.ConnectionPolicy
 }
 
-// Engine evaluates the ordered rule chain: the first enabled, unexpired rule
-// whose scope matches decides. Deny rules always win over grant.RequireApproval,
-// which otherwise turns the outcome into "ask".
+// Compiled is a validated configuration: the rule file as written and the
+// policy with the simple settings applied.
+type Compiled struct {
+	File      *shellpolicy.Policy
+	Effective *shellpolicy.Policy
+}
+
+// Compile parses the rule file (empty = built-in default) and applies the
+// simple settings. Settings for actions the rule file does not define are
+// ignored; an invalid rule file or effect is an error.
+func Compile(cfg model.CommandPolicy) (Compiled, error) {
+	file := shellpolicy.Default()
+	if strings.TrimSpace(cfg.RuleFile) != "" {
+		var err error
+		if file, err = shellpolicy.Parse([]byte(cfg.RuleFile)); err != nil {
+			return Compiled{}, err
+		}
+	}
+	effects := map[string]shellpolicy.Effect{}
+	for action, eff := range cfg.Categories {
+		if _, ok := file.Action(action); !ok {
+			continue
+		}
+		effects[action] = shellpolicy.Effect(eff)
+	}
+	eff, err := file.WithEffects(effects)
+	if err != nil {
+		return Compiled{}, err
+	}
+	return Compiled{File: file, Effective: eff}, nil
+}
+
+type tempRule struct {
+	model.Rule
+	re *regexp.Regexp
+}
+
+// Engine holds the compiled policy, the temporary approvals and settings.
+// Decisions are made once, at submission; Reload swaps everything at once.
 type Engine struct {
 	mu       sync.RWMutex
-	rules    []model.Rule
-	compiled map[string]*regexp.Regexp
+	compiled Compiled
+	temp     []tempRule
 	settings model.Settings
 }
 
-func New(rules []model.Rule, settings model.Settings) *Engine {
-	e := &Engine{compiled: map[string]*regexp.Regexp{}}
-	e.Reload(rules, settings)
-	return e
+// New builds an engine. A configuration that does not compile (for example
+// a rule file stored by an older version) falls back to the built-in default
+// and the error is returned so the caller can report it.
+func New(cfg model.CommandPolicy, temp []model.Rule, settings model.Settings) (*Engine, error) {
+	e := &Engine{}
+	err := e.Reload(cfg, temp, settings)
+	if err != nil {
+		c, _ := Compile(model.CommandPolicy{Categories: cfg.Categories})
+		e.compiled = c
+	}
+	return e, err
 }
 
-func (e *Engine) Reload(rules []model.Rule, settings model.Settings) {
+// Reload replaces the configuration. On error the previous policy stays in
+// effect (temporary rules and settings are still updated).
+func (e *Engine) Reload(cfg model.CommandPolicy, temp []model.Rule, settings model.Settings) error {
+	c, err := Compile(cfg)
+	var rules []tempRule
+	for _, r := range temp {
+		tr := tempRule{Rule: r}
+		if r.Pattern != "" {
+			re, rerr := regexp.Compile("(?s)" + r.Pattern)
+			if rerr != nil {
+				continue
+			}
+			tr.re = re
+		}
+		rules = append(rules, tr)
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.rules = rules
-	e.settings = settings
-	e.compiled = map[string]*regexp.Regexp{}
-	for _, r := range rules {
-		if r.Pattern == "" {
-			continue
-		}
-		if re, err := regexp.Compile("(?s)" + r.Pattern); err == nil {
-			e.compiled[r.ID] = re
-		}
+	if err == nil {
+		e.compiled = c
 	}
+	e.temp = rules
+	e.settings = settings
+	return err
 }
 
 func (e *Engine) Settings() model.Settings {
@@ -58,98 +161,161 @@ func (e *Engine) Settings() model.Settings {
 	return e.settings
 }
 
-// Validate reports whether a rule's pattern compiles.
-func Validate(r model.Rule) error {
-	switch r.Action {
-	case model.ActionAllow, model.ActionDeny, model.ActionAsk:
-	default:
-		return fmt.Errorf("invalid action %q", r.Action)
-	}
-	if r.Pattern != "" {
-		if _, err := regexp.Compile("(?s)" + r.Pattern); err != nil {
-			return fmt.Errorf("invalid pattern: %v", err)
+// Compiled returns the policy in effect.
+func (e *Engine) Compiled() Compiled {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.compiled
+}
+
+// Evaluate decides one request:
+//
+//  1. interact: grant "approve every operation" → ask; a temporary approval
+//     → allow; otherwise the default interact action.
+//  2. exec: shell-policy deny → deny (nothing overrides it);
+//  3. grant "approve every operation" → ask;
+//  4. a temporary approval of this exact command → allow;
+//  5. otherwise the shell-policy decision. A command that cannot be parsed
+//     asks.
+func (e *Engine) Evaluate(in Input) model.Decision {
+	d, _ := e.Explain(in)
+	return d
+}
+
+// Explain is Evaluate plus the shell-policy result (nil for interact
+// requests and unparsable commands) for the policy test page.
+func (e *Engine) Explain(in Input) (model.Decision, *shellpolicy.Result) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	requireApproval := in.Grant != nil && in.Grant.RequireApproval
+	grantAsk := model.Decision{Action: model.ActionAsk, Reason: "授权要求每个操作都经人工批准", Source: "grant"}
+
+	if in.Kind == model.OpInteract {
+		if requireApproval {
+			return grantAsk, nil
 		}
+		if r := e.matchTemp(in); r != nil {
+			return approvalDecision(r), nil
+		}
+		def := e.settings.DefaultInteractAction
+		if def == "" {
+			def = model.ActionAsk
+		}
+		return model.Decision{Action: def, Reason: "交互模式申请，按默认交互动作处理", Source: "default"}, nil
+	}
+
+	res, err := e.compiled.Effective.Evaluate(in.Command, Env(in))
+	var dec model.Decision
+	if err != nil {
+		dec = model.Decision{Action: model.ActionAsk, Reason: "命令无法解析，需人工确认：" + err.Error(), Source: "policy", Cwd: in.Cwd}
+	} else {
+		dec = model.Decision{Action: model.Action(res.Effect), RuleID: res.RuleID, Reason: res.Reason, Source: "policy", Category: res.Action, Cwd: in.Cwd}
+		if res.RuleID == "" {
+			dec.Source = "default"
+		}
+	}
+	if dec.Action == model.ActionDeny {
+		return dec, res
+	}
+	if requireApproval {
+		grantAsk.Category, grantAsk.Cwd = dec.Category, dec.Cwd
+		return grantAsk, res
+	}
+	if r := e.matchTemp(in); r != nil {
+		d := approvalDecision(r)
+		d.Category, d.Cwd = dec.Category, dec.Cwd
+		return d, res
+	}
+	return dec, res
+}
+
+// Env builds the shell-policy environment of a request. Whitelist entries
+// written as ~/x are expanded with the session's HOME (and skipped while it
+// is unknown); relative entries are ignored.
+func Env(in Input) shellpolicy.Env {
+	env := shellpolicy.Env{Cwd: in.Cwd, Home: in.Home, SensitivePaths: in.Conn.SensitivePaths}
+	for _, d := range in.Conn.WritableDirs {
+		switch {
+		case d == "~" || strings.HasPrefix(d, "~/"):
+			if in.Home == "" {
+				continue
+			}
+			d = filepath.Join(in.Home, strings.TrimPrefix(d, "~"))
+		case !filepath.IsAbs(d):
+			continue
+		}
+		env.WritableDirs = append(env.WritableDirs, filepath.Clean(d))
+	}
+	return env
+}
+
+func (e *Engine) matchTemp(in Input) *tempRule {
+	now := time.Now()
+	for i := range e.temp {
+		r := &e.temp[i]
+		if !r.Enabled || r.Action != model.ActionAllow || (r.ExpiresAt != nil && r.ExpiresAt.Before(now)) {
+			continue
+		}
+		if r.Agent != "" && r.Agent != in.AgentName || r.SessionID != "" && r.SessionID != in.SessionID || r.Kind != "" && r.Kind != in.Kind {
+			continue
+		}
+		if r.re != nil && !r.re.MatchString(in.Command) || r.Pattern != "" && r.re == nil {
+			continue
+		}
+		return r
 	}
 	return nil
 }
 
-func (e *Engine) Evaluate(in Input) model.Decision {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-	now := time.Now()
-	var matched *model.Rule
-	for i := range e.rules {
-		r := &e.rules[i]
-		if !r.Enabled || (r.ExpiresAt != nil && r.ExpiresAt.Before(now)) {
-			continue
-		}
-		if r.Agent != "" && r.Agent != "*" && r.Agent != in.AgentName {
-			continue
-		}
-		if r.SessionID != "" && r.SessionID != "*" && r.SessionID != in.SessionID {
-			continue
-		}
-		if r.Kind != "" && r.Kind != "*" && r.Kind != in.Kind {
-			continue
-		}
-		if r.Pattern != "" {
-			re := e.compiled[r.ID]
-			if re == nil || !re.MatchString(in.Command) {
-				continue
-			}
-		}
-		matched = r
-		break
-	}
-	if matched != nil && matched.Action == model.ActionDeny {
-		return model.Decision{Action: model.ActionDeny, RuleID: matched.ID, Reason: matched.Reason, Source: "rule"}
-	}
-	if in.Grant != nil && in.Grant.RequireApproval && (in.Kind == model.OpExec || in.Kind == model.OpInteract) {
-		return model.Decision{Action: model.ActionAsk, Reason: "授权要求每个操作都经人工批准", Source: "grant"}
-	}
-	if matched != nil {
-		src := "rule"
-		if matched.Source == "approval" {
-			src = "approval"
-		}
-		return model.Decision{Action: matched.Action, RuleID: matched.ID, Reason: matched.Reason, Source: src}
-	}
-	def := e.settings.DefaultExecAction
-	if in.Kind == model.OpInteract {
-		def = e.settings.DefaultInteractAction
-	}
-	if def == "" {
-		def = model.ActionAsk
-	}
-	return model.Decision{Action: def, Reason: "未匹配任何规则，使用默认策略", Source: "default"}
+func approvalDecision(r *tempRule) model.Decision {
+	return model.Decision{Action: model.ActionAllow, RuleID: r.ID, Reason: r.Reason, Source: "approval"}
 }
 
-// SeedRules are installed on first start. They are ordinary rules the user
-// can edit or delete; ordering leaves room (10, 20, ...) for custom entries.
-func SeedRules(now time.Time) []model.Rule {
-	mk := func(order int, action model.Action, pattern, reason string) model.Rule {
-		return model.Rule{ID: fmt.Sprintf("rule_seed_%03d", order), Order: order, Enabled: true, Kind: model.OpExec, Pattern: pattern, Action: action, Reason: reason, Source: "policy", CreatedAt: now}
+// ValidateConnectionPolicy normalizes and checks a connection's whitelist
+// and sensitive paths: directories must be absolute or start with ~/,
+// sensitive patterns must be valid globs. Duplicates are dropped.
+func ValidateConnectionPolicy(cp *model.ConnectionPolicy) error {
+	dirs, err := normalizeList(cp.WritableDirs, func(d string) (string, error) {
+		if d != "~" && !strings.HasPrefix(d, "~/") && !filepath.IsAbs(d) {
+			return "", fmt.Errorf("白名单目录必须是绝对路径或以 ~/ 开头：%q", d)
+		}
+		if strings.HasPrefix(d, "~") {
+			return "~" + strings.TrimSuffix(filepath.Clean("/"+strings.TrimPrefix(d, "~")), "/"), nil
+		}
+		return filepath.Clean(d), nil
+	})
+	if err != nil {
+		return err
 	}
-	return []model.Rule{
-		mk(10, model.ActionDeny, `:\(\)\s*\{\s*:\s*\|\s*:`, "fork bomb"),
-		mk(20, model.ActionDeny, `\bmkfs(\.\w+)?\b`, "格式化文件系统"),
-		mk(30, model.ActionDeny, `\bdd\b.*\bof=/dev/(sd|nvme|hd|vd|mmcblk|disk)`, "直接写块设备"),
-		mk(40, model.ActionDeny, `>\s*/dev/(sd|nvme|hd|vd|mmcblk|disk)`, "直接写块设备"),
-		mk(50, model.ActionDeny, `\brm\s+(-\w*[rR]\w*\s+)*(-\w*[rR]\w*\s+)(--no-preserve-root\s+)?/(\s|$|\*)`, "删除根目录"),
-		mk(100, model.ActionAsk, `\brm\s+(-\w*[rR]|--recursive)`, "递归删除"),
-		mk(110, model.ActionAsk, `(^|[;&|]\s*)(sudo|su|doas)\b`, "提权"),
-		mk(120, model.ActionAsk, `\b(shutdown|reboot|halt|poweroff)\b|\binit\s+[06]\b`, "关机或重启"),
-		mk(130, model.ActionAsk, `\bchmod\s+(-R\s+)?[0-7]*777\b|\bchmod\s+-R\b|\bchown\s+-R\b`, "批量权限修改"),
-		mk(140, model.ActionAsk, `\b(systemctl|service)\s+(stop|disable|mask|restart|enable)\b`, "系统服务变更"),
-		mk(150, model.ActionAsk, `\b(iptables|ip6tables|nft|ufw|firewall-cmd)\b`, "防火墙变更"),
-		mk(160, model.ActionAsk, `\b(useradd|userdel|usermod|passwd|visudo|groupadd)\b`, "账户变更"),
-		mk(170, model.ActionAsk, `\b(curl|wget)\b.*\|\s*(sudo\s+)?(ba|z|da)?sh\b`, "下载并执行脚本"),
-		mk(180, model.ActionAsk, `\bgit\s+push\b.*(\s-f\b|--force)`, "强制推送"),
-		mk(190, model.ActionAsk, `\bkill(all)?\s+-9\b|\bpkill\s+-9\b`, "强制杀进程"),
-		mk(200, model.ActionAsk, `\bcrontab\b|>\s*/etc/|\btee\s+(-a\s+)?/etc/`, "修改系统配置"),
-		mk(210, model.ActionAsk, `\b(apt|apt-get|yum|dnf|pacman|zypper|brew)\s+(install|remove|purge|upgrade|dist-upgrade)\b`, "系统包管理"),
-		mk(220, model.ActionAsk, `\b(docker|podman)\s+(rm|rmi|system\s+prune|volume\s+rm)\b`, "删除容器或镜像"),
-		mk(230, model.ActionAsk, `\b(truncate|shred)\b|\bfind\b.*-delete\b`, "破坏性文件操作"),
-		mk(240, model.ActionAsk, `(^|[;&|]\s*)(exit|logout)(\s|$)`, "退出 shell 会结束共享会话"),
+	pats, err := normalizeList(cp.SensitivePaths, func(p string) (string, error) {
+		if !shellpolicy.ValidSensitivePattern(p) {
+			return "", fmt.Errorf("敏感路径写法无效：%q", p)
+		}
+		return p, nil
+	})
+	if err != nil {
+		return err
 	}
+	cp.WritableDirs, cp.SensitivePaths = dirs, pats
+	return nil
+}
+
+func normalizeList(in []string, norm func(string) (string, error)) ([]string, error) {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, v := range in {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			continue
+		}
+		n, err := norm(v)
+		if err != nil {
+			return nil, err
+		}
+		if !seen[n] {
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
+	return out, nil
 }
