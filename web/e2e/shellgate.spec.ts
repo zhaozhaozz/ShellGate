@@ -25,6 +25,9 @@ test("sidebar groups the navigation and every page renders", async ({ page }) =>
     await expect(page.getByRole("heading", { level: 1 })).toHaveText(title);
     await expect(page.locator(".empty", { hasText: "加载中" })).toHaveCount(0);
     await shot(page, `page${path.replace("/", "-")}`);
+    // Tables fit the page: long values wrap instead of pushing columns off screen.
+    const overflow = await page.locator(".tbl-wrap").evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth + 1).length);
+    expect(overflow, `${path}: a table is wider than the page`).toBe(0);
   }
 });
 
