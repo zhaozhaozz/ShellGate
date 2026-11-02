@@ -2,7 +2,7 @@ import { useState } from "react";
 import { get, post } from "../api";
 import { decisionSummary } from "../policy";
 import type { Op, OpOutput } from "../types";
-import { elapsed, errMsg, fmtClock, truncate } from "../util";
+import { elapsed, errMsg, fmtClock } from "../util";
 import { Empty, OpKindLabel, OpStateBadge } from "./Bits";
 import { useToast } from "./Toast";
 
@@ -39,7 +39,7 @@ export function OpsList({ ops, onChanged }: { ops: Op[]; onChanged?: (op: Op) =>
             <div className="op-head" onClick={() => toggle(op)}>
               <OpStateBadge state={op.state} />
               <OpKindLabel kind={op.kind} />
-              <span className="op-cmd mono" title={op.command ?? op.message}>{isOpen ? (op.command ?? op.message) : truncate(op.command ?? op.message ?? "", 90)}</span>
+              <span className="op-cmd mono" tabIndex={0} title={op.command ?? op.message}>{op.command ?? op.message}</span>
               <span className="op-meta">
                 {op.exit_code !== undefined && op.exit_code !== null && <span className={`mono ${op.exit_code === 0 ? "" : "bad"}`}>exit {op.exit_code}</span>}
                 <span>{fmtClock(op.created_at)}</span>

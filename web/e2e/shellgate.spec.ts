@@ -295,3 +295,41 @@ test("session policy entry edits whitelist and danger categories on the same pag
   await page.request.put("/api/policy/connections/adhoc/own", { data: { own: false } });
   await page.request.post(`/api/sessions/${id}/terminate`);
 });
+
+
+test("long agent commands wrap and scroll without hiding approval actions", async ({ page }) => {
+  const id = await openLocalSession(page, "e2e-long-command");
+  const created = await (await page.request.post("/api/grants", { data: { session_id: id, execution_mode: "ask" } })).json();
+  await page.request.post(`/api/sessions/${id}/control`, { data: { action: "release" } });
+  const command = `echo ${"unbroken_segment_".repeat(190)} command_end`;
+  const op = await (await page.request.post(`/api/agent/sessions/${id}/exec`, {
+    headers: { Authorization: `Bearer ${created.token}` }, data: { command },
+  })).json();
+  expect(op.state).toBe("pending_approval");
+  const inline = page.locator(".inline-approval .cmd");
+  const card = page.locator("aside.side .approval .cmd");
+  const log = page.locator(".op-cmd").first();
+  for (const block of [inline, card, log]) {
+    await expect(block).toHaveText(command);
+    await expect.poll(() => block.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+    const bounds = await block.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return { height: el.clientHeight, lineHeight: parseFloat(style.lineHeight), padding: parseFloat(style.paddingTop) + parseFloat(style.paddingBottom), fits: el.scrollWidth <= el.clientWidth + 1 };
+    });
+    expect(bounds.height).toBeLessThanOrEqual(bounds.lineHeight * 6 + bounds.padding + 1);
+    expect(bounds.fits).toBe(true);
+    await block.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    expect(await block.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  }
+  // The inline widget is anchored at the prompt but is kept inside the terminal.
+  const terminal = await page.locator(".term-wrap").boundingBox();
+  const approve = page.locator(".ia-bar").getByRole("button", { name: "批准", exact: true });
+  await expect(approve).toBeVisible();
+  const action = await approve.boundingBox();
+  expect(action!.y).toBeGreaterThanOrEqual(terminal!.y);
+  expect(action!.y + action!.height).toBeLessThanOrEqual(terminal!.y + terminal!.height);
+  await shot(page, "session-long-command");
+  await page.locator(".ia-bar").getByRole("button", { name: "拒绝", exact: true }).click();
+  await expect(page.locator(".inline-approval")).toHaveCount(0);
+  await page.request.post(`/api/sessions/${id}/terminate`);
+});

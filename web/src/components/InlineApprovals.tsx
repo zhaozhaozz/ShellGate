@@ -10,8 +10,35 @@ import { useOpActions } from "./useOpActions";
 // hangs right under it. Mouse events must not reach xterm, which would
 // otherwise start a text selection or steal focus.
 export function InlineApprovals({ ops, onChanged }: { ops: Op[]; onChanged: (op: Op) => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const offset = useRef(0);
+  const [position, setPosition] = useState({ y: 0, height: 0 });
+  // Wrapped commands can reach below the cursor row. Keep the complete widget,
+  // including its action buttons, within the terminal instead of clipping it.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const terminal = el?.closest<HTMLElement>(".term-wrap");
+    if (!el || !terminal) return;
+    const place = () => {
+      const bounds = terminal.getBoundingClientRect();
+      const top = bounds.top + (terminal.querySelector(".term-strip")?.getBoundingClientRect().height ?? 0) + 8;
+      const height = Math.max(0, bounds.bottom - 8 - top);
+      const naturalTop = el.getBoundingClientRect().top - offset.current;
+      const y = Math.max(top - naturalTop, Math.min(0, bounds.bottom - 8 - naturalTop - Math.min(el.scrollHeight, height)));
+      offset.current = y;
+      setPosition((p) => p.y === y && p.height === height ? p : { y, height });
+    };
+    const ro = new ResizeObserver(place);
+    ro.observe(el);
+    ro.observe(terminal);
+    terminal.addEventListener("scroll", place, true);
+    place();
+    return () => { ro.disconnect(); terminal.removeEventListener("scroll", place, true); };
+  }, [ops]);
   return (
-    <div className="inline-approvals" onMouseDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
+    <div className="inline-approvals" ref={ref}
+      style={{ transform: `translateY(${position.y}px)`, maxHeight: position.height || undefined }}
+      onWheel={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
       {ops.map((op) => <Row key={op.id} op={op} onChanged={onChanged} />)}
     </div>
   );
@@ -21,24 +48,13 @@ const KIND_TEXT: Record<Op["kind"], string> = { exec: "请求执行", interact: 
 
 function Row({ op, onChanged }: { op: Op; onChanged: (op: Op) => void }) {
   const { busy, act, sensitiveOn } = useOpActions(op, onChanged);
-  const barRef = useRef<HTMLDivElement>(null);
-  const [shift, setShift] = useState(0);
-  // The anchor is the cursor column; when the bar is wider than the room to
-  // the right of it, slide the bar left so it ends at the terminal's edge.
-  useLayoutEffect(() => {
-    const bar = barRef.current;
-    const box = bar?.closest<HTMLElement>(".inline-approvals");
-    if (!bar || !box) return;
-    setShift(Math.min(0, box.clientWidth - bar.offsetWidth - 2));
-  });
-
   const label = op.kind === "exec" ? (op.command ?? "")
     : op.kind === "interact" ? `申请交互模式${op.duration ? ` ${fmtDuration(op.duration)}` : ""}${op.message ? `：${op.message}` : ""}`
     : `${op.sensitive ? "[敏感] " : ""}${op.message || "（无说明）"}`;
   return (
     <div className={`inline-approval ${op.kind}`}>
-      <div className="cmdrow" title={label}><span className="cmd">{label}</span></div>
-      <div className="ia-bar" ref={barRef} style={{ marginLeft: shift }}>
+      <div className="cmdrow" title={label}><span className="cmd" tabIndex={0} aria-label="Agent 请求内容">{label}</span></div>
+      <div className="ia-bar">
         <span className="ia-who"><b>{op.agent_name}</b> {KIND_TEXT[op.kind]}{op.decision && op.state === "pending_approval" && <span className="ia-why" title={op.decision.reason}>{decisionSummary(op.decision)}</span>}</span>
         {op.state === "pending_approval" && (
           <>
