@@ -53,7 +53,7 @@ export function Keys() {
                   <td>{k.used_by > 0 ? `${k.used_by} 个连接` : <span className="note">未使用</span>}</td>
                   <td>{fmtTime(k.created_at)}</td>
                   <td className="actions">
-                    <button className="btn sm primary" onClick={() => setShowing(k)}>公钥</button>
+                    <button className="btn sm" onClick={() => setShowing(k)}>查看公钥</button>
                     <button className="btn sm" onClick={() => rename(k)}>重命名</button>
                     <button className="btn sm danger" onClick={() => remove(k)} disabled={k.used_by > 0} title={k.used_by > 0 ? `仍被 ${k.used_by} 个连接使用` : undefined}>删除</button>
                   </td>

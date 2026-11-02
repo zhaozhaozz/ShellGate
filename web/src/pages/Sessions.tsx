@@ -155,14 +155,14 @@ export function Sessions() {
                   <td className="actions">
                     {c ? (
                       <>
-                        <button className="btn sm primary" onClick={() => setOpening(c)}>打开会话</button>
+                        <button className="btn sm" onClick={() => setOpening(c)}>打开会话</button>
                         <button className="btn sm" onClick={() => setEditing(c)}>{synced ? "凭据" : "编辑"}</button>
                         <button className="btn sm" onClick={() => setCopying(c)} title="以此连接为模板新建一个可修改的连接">复制</button>
                         <button className="btn sm danger" onClick={() => removeConn(c)} disabled={synced} title={synced ? "由 ssh_config 自动同步，请在配置文件中删除" : undefined}>删除</button>
                       </>
                     ) : g.id === LOCAL_ID ? (
                       <>
-                        <button className="btn sm primary" onClick={() => setCreatingLocal(true)}>新建本地会话</button>
+                        <button className="btn sm" onClick={() => setCreatingLocal(true)}>新建本地会话</button>
                         <button className="btn sm" onClick={() => setAdhocPolicy(true)} title="本地临时会话的白名单目录与敏感路径">命令策略</button>
                       </>
                     ) : null}
@@ -187,7 +187,7 @@ export function Sessions() {
                                 <td className="num">{s.active_grants}</td>
                                 <td>{fmtTime(s.created_at)}</td>
                                 <td className="actions">
-                                  <button className="btn sm primary" onClick={() => nav(`/sessions/${s.id}`)}>打开</button>
+                                  <button className="btn sm" onClick={() => nav(`/sessions/${s.id}`)}>打开</button>
                                   {s.state === "disconnected" && <button className="btn sm" onClick={() => setReconnecting({ session: s, conn: c })}>重新连接</button>}
                                   {s.state !== "terminated" && <button className="btn sm danger" onClick={() => terminate(s)}>终止</button>}
                                 </td>
