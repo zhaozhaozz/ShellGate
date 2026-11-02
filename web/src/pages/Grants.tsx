@@ -10,7 +10,7 @@ import { errMsg, fmtTime } from "../util";
 
 export function Grants() {
   const toast = useToast();
-  const [items, setItems] = useState<Grant[]>([]);
+  const [items, setItems] = useState<Grant[] | null>(null);
   const [sessions, setSessions] = useState<Record<string, Session>>({});
   const [err, setErr] = useState("");
   const [showAll, setShowAll] = useState(false);
@@ -31,9 +31,10 @@ export function Grants() {
   };
 
   // Ended grants (revoked, expired, session ended) stay folded by default.
-  const live = items.filter((g) => g.status === "active");
-  const shown = showAll ? items : live;
-  const ended = items.length - live.length;
+  const all = items ?? [];
+  const live = all.filter((g) => g.status === "active");
+  const shown = showAll ? all : live;
+  const ended = all.length - live.length;
 
   return (
     <>
@@ -41,7 +42,7 @@ export function Grants() {
         <div><h1>共享授权</h1><div className="sub">每条授权只针对一个会话和一个 Agent；能力、审批与有效期可随时修改，撤销后所有接口立即停止接受该令牌。在会话页创建新授权。</div></div>
       </div>
       {err && <div className="err">{err}</div>}
-      {items.length === 0 ? <Empty title="还没有授权">打开一个会话，在右侧「共享授权」中创建。</Empty>
+      {items === null ? <div className="empty">加载中…</div> : items.length === 0 ? <Empty title="还没有授权">打开一个会话，在右侧「共享授权」中创建。</Empty>
         : shown.length === 0 ? <Empty title="没有生效中的授权">已撤销、已过期和会话已结束的授权默认收起。</Empty> : (
         <div className="tbl-wrap">
           <table>

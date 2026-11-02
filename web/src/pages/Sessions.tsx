@@ -39,6 +39,7 @@ export function Sessions() {
   const toast = useToast();
   const [sessions, setSessions] = useState<Session[]>([]);
   const [conns, setConns] = useState<Connection[]>([]);
+  const [connsLoaded, setConnsLoaded] = useState(false);
   const [keys, setKeys] = useState<KeyPair[]>([]);
   const [proxies, setProxies] = useState<Proxy[]>([]);
   const [showAll, setShowAll] = useState(false);
@@ -53,7 +54,7 @@ export function Sessions() {
 
   const load = useCallback(() => {
     get<Session[]>(`/api/sessions${showAll ? "?all=1" : ""}`).then(setSessions).catch((e) => setErr(errMsg(e)));
-    get<Connection[]>("/api/connections").then(setConns).catch((e) => setErr(errMsg(e)));
+    get<Connection[]>("/api/connections").then((xs) => { setConns(xs); setConnsLoaded(true); }).catch((e) => setErr(errMsg(e)));
     get<KeyPair[]>("/api/keys").then(setKeys).catch(() => {});
     get<Proxy[]>("/api/proxies").then(setProxies).catch(() => {});
   }, [showAll]);
@@ -204,6 +205,9 @@ export function Sessions() {
           })}
         </table>
       </div>
+      {connsLoaded && conns.length === 0 && (
+        <p className="note" style={{ marginTop: 10 }}>还没有保存的连接：点击「新建连接」添加 SSH 主机或带固定配置的本地 Shell；ssh_config 里的 Host 会自动同步到这里。也可以直接在「本地 Shell」一行新建本地会话。</p>
+      )}
 
       {creatingLocal && <LocalSessionDialog onClose={() => setCreatingLocal(false)} onCreated={(s) => { setCreatingLocal(false); nav(`/sessions/${s.id}`); }} />}
       {adhocPolicy && <ConnectionPolicyDialog connId="adhoc" title="命令策略：本地临时会话" onClose={() => setAdhocPolicy(false)} />}

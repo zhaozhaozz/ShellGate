@@ -9,7 +9,7 @@ import { errMsg, fmtTime } from "../util";
 
 export function Keys() {
   const toast = useToast();
-  const [items, setItems] = useState<KeyPair[]>([]);
+  const [items, setItems] = useState<KeyPair[] | null>(null);
   const [err, setErr] = useState("");
   const [dialog, setDialog] = useState<"generate" | "file" | "paste" | null>(null);
   const [showing, setShowing] = useState<KeyPair | null>(null);
@@ -38,7 +38,7 @@ export function Keys() {
         </div>
       </div>
       {err && <div className="err">{err}</div>}
-      {items.length === 0 ? <Empty title="还没有密钥对">生成一对新密钥，或导入 ShellGate 所在主机上已有的私钥。</Empty> : (
+      {items === null ? <div className="empty">加载中…</div> : items.length === 0 ? <Empty title="还没有密钥对">生成一对新密钥，或导入 ShellGate 所在主机上已有的私钥。</Empty> : (
         <div className="tbl-wrap">
           <table>
             <thead><tr><th>名称</th><th>类型</th><th>指纹</th><th>来源</th><th>口令</th><th>使用</th><th>创建时间</th><th></th></tr></thead>
