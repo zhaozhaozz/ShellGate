@@ -3,11 +3,12 @@ import { Link } from "react-router-dom";
 import { del, get, post, put } from "../api";
 import { ActionBadge, ActionPicker, Badge, Empty, Tabs } from "../components/Bits";
 import { useConfirm } from "../components/Confirm";
+import { PolicyGuide } from "../components/PolicyGuide";
 import { useToast } from "../components/Toast";
 import { useEvents } from "../events";
 import { categoryLabel, exactCommand } from "../policy";
 import type { Action, Connection, ConnectionPolicy, OpKind, PolicyTestResult, PolicyView, Rule, Session } from "../types";
-import { errMsg, fmtTime } from "../util";
+import { copy, errMsg, fmtTime } from "../util";
 
 type Tab = "simple" | "file" | "temp" | "test";
 
@@ -15,6 +16,7 @@ export function Policy() {
   const [view, setView] = useState<PolicyView | null>(null);
   const [err, setErr] = useState("");
   const [tab, setTab] = useState<Tab>("simple");
+  const [guide, setGuide] = useState(false);
   const load = useCallback(() => { get<PolicyView>("/api/policy").then(setView).catch((e) => setErr(errMsg(e))); }, []);
   useEffect(() => { load(); }, [load]);
   useEvents(["policy"], load);
@@ -28,10 +30,11 @@ export function Policy() {
       {view?.load_error && <div className="err">已保存的规则文件无法加载，当前使用内置默认规则：{view.load_error}</div>}
       <Tabs<Tab> value={tab} onChange={setTab} items={[{ key: "simple", label: "简单设置" }, { key: "file", label: "规则文件" }, { key: "temp", label: "临时放行" }, { key: "test", label: "测试命令" }]} />
       {tab === "simple" && view && <SimpleSettings view={view} onView={setView} />}
-      {tab === "file" && view && <RuleFile view={view} onView={setView} />}
+      {tab === "file" && view && <RuleFile view={view} onView={setView} onGuide={() => setGuide(true)} />}
       {tab === "temp" && <TempRules />}
       {/* Kept mounted: switching away to change a setting and back keeps the command and result. */}
       <div hidden={tab !== "test"}><TestBox /></div>
+      {guide && <PolicyGuide onClose={() => setGuide(false)} />}
     </>
   );
 }
@@ -93,7 +96,7 @@ function CategoryRow({ c, busy, onSet }: { c: PolicyView["categories"][number]; 
 
 // ---- rule file ----
 
-function RuleFile({ view, onView }: { view: PolicyView; onView: (v: PolicyView) => void }) {
+function RuleFile({ view, onView, onGuide }: { view: PolicyView; onView: (v: PolicyView) => void; onGuide: () => void }) {
   const toast = useToast();
   const confirm = useConfirm();
   const [text, setText] = useState(view.rule_file);
@@ -115,13 +118,15 @@ function RuleFile({ view, onView }: { view: PolicyView; onView: (v: PolicyView) 
       <div className="panel-head">
         <h2>规则文件 {view.custom ? <Badge tone="amber">已自定义</Badge> : <Badge tone="grey">内置默认</Badge>}</h2>
         <div className="actions">
+          <button className="btn sm" onClick={onGuide}>语法说明</button>
+          <button className="btn sm" onClick={async () => toast((await copy(text)) ? "已复制规则文件" : "复制失败，请手动选择文本", "ok")}>复制</button>
           <button className="btn sm" onClick={() => { setText(view.rule_file); setErr(""); }} disabled={busy || !dirty}>放弃修改</button>
           <button className="btn sm" onClick={reset} disabled={busy || !view.custom}>恢复内置默认</button>
           <button className="btn sm primary" onClick={save} disabled={busy || !dirty}>{busy ? "校验中…" : "校验并保存"}</button>
         </div>
       </div>
       <div className="panel-body">
-        <p className="note" style={{ marginTop: 0 }}>完整的 shell-policy YAML，语法见 shell_permission 的 docs/AUTHORING_RULES.md。规则决定命令怎样匹配；「简单设置」里每个类别覆盖同名 action 的效果（允许 / 询问 / 拒绝）。删掉某个 action 后，对应类别显示为「规则文件中未定义」。保存前会校验：语法错误、未知字段或操作符、错误的正则、引用不存在的 action 都会被拒绝并显示原因。</p>
+        <p className="note" style={{ marginTop: 0 }}>完整的 shell-policy YAML，点「语法说明」查看字段、操作符和示例。规则决定命令怎样匹配；「简单设置」里每个类别覆盖同名 action 的效果（允许 / 询问 / 拒绝）。删掉某个 action 后，对应类别显示为「规则文件中未定义」。保存前会校验：语法错误、未知字段或操作符、错误的正则、引用不存在的 action 都会被拒绝并显示原因。</p>
         {err && <div className="err">{err}</div>}
         <textarea className="code-edit" spellCheck={false} value={text} onChange={(e) => setText(e.target.value)} />
       </div>

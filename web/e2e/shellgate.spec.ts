@@ -156,3 +156,21 @@ test("audit shows readable event names and filters by group", async ({ page }) =
   await expect(page.locator("tbody tr td:nth-child(2) .mono").first()).toHaveText(/^session\./);
   await shot(page, "audit");
 });
+
+test("policy: the rule syntax guide opens in the UI and copies", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.goto("/policy");
+  await page.getByRole("tab", { name: "规则文件" }).click();
+  await page.getByRole("button", { name: "语法说明" }).click();
+  const guide = page.getByRole("dialog", { name: "规则文件语法" });
+  await expect(guide.locator(".md h2").first()).toBeVisible();
+  await expect(guide.locator(".md-toc .btn").first()).toBeVisible();
+  expect(await guide.locator(".md-code").count()).toBeGreaterThan(3);
+  await shot(page, "policy-guide");
+  await guide.getByRole("button", { name: "复制全文（Markdown）" }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("rules:");
+  await guide.locator(".modal-foot").getByRole("button", { name: "关闭" }).click();
+  // The rule file itself copies too.
+  await page.getByRole("button", { name: "复制", exact: true }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("actions:");
+});

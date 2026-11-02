@@ -562,6 +562,9 @@ func (s *Service) savePolicy(cp model.CommandPolicy, detail map[string]any) (Pol
 	return s.policyView(cp), nil
 }
 
+// PolicyGuide is shell-policy's rule writing guide (Markdown) for the UI.
+func (s *Service) PolicyGuide() string { return string(shellpolicy.AuthoringGuide()) }
+
 // GetConnectionPolicy returns the whitelist and sensitive paths of a
 // connection, or of ad-hoc local sessions for model.AdhocPolicyID.
 func (s *Service) GetConnectionPolicy(id string) (model.ConnectionPolicy, error) {

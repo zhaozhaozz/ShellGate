@@ -109,6 +109,7 @@ func New(svc *service.Service, mcpHandler http.Handler, static fs.FS, logger *sl
 	human.HandleFunc("DELETE /policy/rule-file", a.resetRuleFile)
 	human.HandleFunc("GET /policy/connections/{id}", a.getConnectionPolicy)
 	human.HandleFunc("PUT /policy/connections/{id}", a.putConnectionPolicy)
+	human.HandleFunc("GET /policy/guide", a.getPolicyGuide)
 	human.HandleFunc("GET /policy/rules", a.listRules)
 	human.HandleFunc("DELETE /policy/rules/{id}", a.deleteRule)
 	human.HandleFunc("POST /policy/test", a.testPolicy)
@@ -982,6 +983,10 @@ func (a *API) resetRuleFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, out)
+}
+
+func (a *API) getPolicyGuide(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, map[string]string{"markdown": a.svc.PolicyGuide()})
 }
 
 func (a *API) getConnectionPolicy(w http.ResponseWriter, r *http.Request) {
