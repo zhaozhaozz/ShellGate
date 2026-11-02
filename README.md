@@ -115,6 +115,8 @@ make server        # binaries only
 scripts/smoke.sh   # end-to-end: real bash session, CLI, SSH ingress, MCP, approvals, takeover, sensitive mode,
                    # plus upstream SSH (throwaway sshd), proxies (scripts/testproxy.py), ssh_config auto-sync
                    # and ProxyJump when sshd is installed
+scripts/e2e.sh     # browser tests of the web UI (Playwright, web/e2e) against a throwaway instance on :18190;
+                   # first run downloads headless Chromium into temp/ms-playwright; screenshots in temp/e2e/shots
 scripts/dev.sh start|stop|log   # throwaway instance on :18090 / :18222 (all interfaces; BIND=127.0.0.1 to restrict), data in temp/dev, password devpass
 cd web && npm run dev            # UI on :5173 proxied to :8080 (or SHELLGATE_DEV_API)
 ```

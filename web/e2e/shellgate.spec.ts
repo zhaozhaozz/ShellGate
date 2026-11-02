@@ -1,0 +1,131 @@
+import { expect, test, type Page } from "@playwright/test";
+import { login, shot, sideHeadings } from "./helpers";
+
+test.beforeEach(async ({ page }) => { await login(page); });
+
+// openLocalSession starts a bash session from the sessions page and returns its id.
+async function openLocalSession(page: Page, name: string): Promise<string> {
+  await page.goto("/sessions");
+  await page.getByRole("button", { name: "新建本地会话" }).click();
+  const dlg = page.getByRole("dialog", { name: "新建本地会话" });
+  await dlg.getByPlaceholder("例如 dev-box").fill(name);
+  await dlg.getByPlaceholder(/留空使用服务进程的 \$SHELL/).fill("/bin/bash");
+  await dlg.getByRole("button", { name: "启动" }).click();
+  await page.waitForURL(/\/sessions\/ses_/);
+  await expect(page.locator(".term-strip")).toContainText("已连接");
+  return page.url().split("/sessions/")[1];
+}
+
+test("sidebar groups the navigation and every page renders", async ({ page }) => {
+  await expect(page.locator(".nav-title")).toHaveText(["工作", "访问控制", "系统"]);
+  await expect(page.locator(".nav a .zh")).toHaveText(["会话", "待审批", "授权", "策略", "密钥", "审计", "设置"]);
+  const pages: [string, string][] = [["/sessions", "会话与连接"], ["/approvals", "待审批"], ["/grants", "共享授权"], ["/policy", "命令策略"], ["/keys", "密钥对"], ["/audit", "审计"], ["/settings", "设置"]];
+  for (const [path, title] of pages) {
+    await page.goto(path);
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(title);
+    await expect(page.locator(".empty", { hasText: "加载中" })).toHaveCount(0);
+    await shot(page, `page${path.replace("/", "-")}`);
+  }
+});
+
+test("session: share first, pending request on top, terminate through the confirm dialog", async ({ page }) => {
+  const id = await openLocalSession(page, "e2e-shell");
+  // No pending request: sharing leads the side panel; live state only in the strip.
+  expect(await sideHeadings(page)).toEqual(["共享授权", "控制", "命令策略", "操作记录"]);
+  await expect(page.locator(".control .ctl-badge")).toHaveCount(0);
+  await expect(page.locator(".term-strip")).toContainText("控制权：人类");
+
+  // One-click grant, then read the token from the ticket.
+  await page.getByRole("button", { name: "创建授权" }).click();
+  const ticket = page.getByRole("dialog", { name: /创建授权/ });
+  const token = (await ticket.locator(".ticket-token .token").innerText()).trim();
+  expect(token).toMatch(/^sg_/);
+  // Input is still the human's: the ticket says so and offers to hand it over.
+  await expect(ticket).toContainText("输入控制权在你这里");
+  await shot(page, "session-ticket");
+  await ticket.getByRole("button", { name: "交还给 Agent 并完成" }).click();
+  await expect(page.locator(".term-strip")).toContainText("控制权：Agent");
+
+  // The agent submits a network command: the policy asks, so it waits for the human.
+  const r = await page.request.post(`/api/agent/sessions/${id}/exec`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data: { command: "curl -sS --max-time 1 http://127.0.0.1:9/" },
+  });
+  expect(r.ok(), `exec: ${r.status()} ${await r.text()}`).toBeTruthy();
+  expect((await r.json()).state).toBe("pending_approval");
+  await expect(page.locator("aside.side .panel-head h2").first()).toHaveText("待处理");
+  await expect(page.locator(".ia-bar")).toBeVisible();
+  // Long values (the directory) wrap inside the card instead of overflowing it.
+  expect(await page.locator("aside.side .approval").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await shot(page, "session-pending");
+  await page.locator("aside.side .approval").getByRole("button", { name: "批准本次" }).click();
+  await expect(page.locator("aside.side .panel-head h2").first()).toHaveText("共享授权");
+
+  // Terminate: the in-app confirm dialog names the action; cancelling keeps the session.
+  await page.locator(".control").getByRole("button", { name: "终止会话" }).click();
+  const confirm = page.getByRole("dialog", { name: "终止整个会话？" });
+  await expect(confirm).toContainText("授权随之失效");
+  await shot(page, "session-confirm");
+  await confirm.getByRole("button", { name: "取消" }).click();
+  await expect(confirm).toHaveCount(0);
+  await page.locator(".control").getByRole("button", { name: "终止会话" }).click();
+  await page.getByRole("dialog", { name: "终止整个会话？" }).getByRole("button", { name: "终止会话" }).click();
+  await expect(page.locator(".session-notice")).toContainText("会话已终止");
+  await expect(page.locator(".term-strip")).toContainText("会话状态：已终止");
+  await expect(page.locator("aside.side .panel-head h2", { hasText: "控制" })).toHaveCount(0);
+  await shot(page, "session-terminated");
+});
+
+test("sessions list folds a session into six columns", async ({ page }) => {
+  await openLocalSession(page, "e2e-list");
+  await page.goto("/sessions");
+  const sub = page.locator("table.subtbl").first();
+  await expect(sub.locator("thead th")).toHaveText(["名称", "状态", "待审批", "共享与观看", "创建时间", ""]);
+  await expect(sub.locator("tbody tr", { hasText: "e2e-list" })).toContainText("人类控制");
+  await shot(page, "sessions-list");
+});
+
+test("keys: rename through the prompt dialog, delete through the confirm dialog", async ({ page }) => {
+  await page.goto("/keys");
+  await page.getByRole("button", { name: "生成密钥对" }).click();
+  await page.getByPlaceholder("例如 deploy-key").fill("e2e-key");
+  await page.getByRole("dialog", { name: "生成密钥对" }).getByRole("button", { name: "生成" }).click();
+  await page.getByRole("dialog", { name: /已生成密钥对/ }).getByRole("button", { name: "完成" }).click();
+  const row = page.locator("tbody tr", { hasText: "e2e-key" });
+  await row.getByRole("button", { name: "重命名" }).click();
+  const rename = page.getByRole("dialog", { name: "重命名密钥对" });
+  await rename.getByRole("textbox").fill("e2e-key-2");
+  await shot(page, "keys-rename");
+  await rename.getByRole("button", { name: "保存" }).click();
+  const renamed = page.locator("tbody tr", { hasText: "e2e-key-2" });
+  await expect(renamed).toBeVisible();
+  await renamed.getByRole("button", { name: "删除" }).click();
+  const del = page.getByRole("dialog", { name: "删除密钥对「e2e-key-2」？" });
+  await expect(del.getByRole("button", { name: "删除" })).toHaveClass(/danger/);
+  await del.getByRole("button", { name: "删除" }).click();
+  await expect(page.locator("tbody tr", { hasText: "e2e-key-2" })).toHaveCount(0);
+});
+
+test("policy: the command tester is a tab and keeps its input across tabs", async ({ page }) => {
+  await page.goto("/policy");
+  await page.getByRole("tab", { name: "测试命令" }).click();
+  const cmd = page.getByPlaceholder("例如 cd /etc && rm -f passwd");
+  await cmd.fill("sudo rm -rf /var/log");
+  await page.getByRole("button", { name: "判定" }).click();
+  await expect(page.locator(".test-result")).toBeVisible();
+  await shot(page, "policy-test");
+  await page.getByRole("tab", { name: "简单设置" }).click();
+  await expect(cmd).toBeHidden();
+  await page.getByRole("tab", { name: "测试命令" }).click();
+  await expect(cmd).toHaveValue("sudo rm -rf /var/log");
+  await expect(page.locator(".test-result")).toBeVisible();
+});
+
+test("audit shows readable event names and filters by group", async ({ page }) => {
+  await openLocalSession(page, "e2e-audit");
+  await page.goto("/audit");
+  await expect(page.locator("tbody tr", { hasText: "创建会话" }).first()).toBeVisible();
+  await page.locator('select[title="事件类型"]').selectOption({ label: "会话" });
+  await expect(page.locator("tbody tr td:nth-child(2) .mono").first()).toHaveText(/^session\./);
+  await shot(page, "audit");
+});
