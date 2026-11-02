@@ -12,15 +12,24 @@ import (
 // integrations. It is emitted either by the injected PROMPT_COMMAND/precmd
 // hook or by a per-command printf suffix. The parser strips the sequence from
 // the byte stream (so humans never see it) and reports the exit codes.
+//
+// The prompt hook also reports the shell's working directory and HOME right
+// before the completion marker (ESC ] 6973 ; <PWD> 0x1f <HOME> BEL), so the
+// policy can resolve relative paths of the next command. It is stripped the
+// same way.
 
 const (
 	MarkerPrefix = "\x1b]133;D;"
+	// CwdPrefix starts the working-directory report of the prompt hook.
+	CwdPrefix = "\x1b]6973;"
 	// IntegrationScript is written to the shell right after it starts. It is
 	// plain POSIX syntax so every shell accepts it: bash honours
 	// PROMPT_COMMAND, zsh calls precmd, other shells simply define unused
 	// names and the session falls back to per-command suffix markers. The
 	// leading space keeps it out of history when HISTCONTROL=ignorespace.
-	IntegrationScript = " __sg_d() { printf '\\033]133;D;%s\\007' \"$?\"; }; PROMPT_COMMAND=\"__sg_d${PROMPT_COMMAND:+;$PROMPT_COMMAND}\"; precmd() { __sg_d; }\n"
+	// "$?" is expanded before printf runs, so it is still the exit status of
+	// the command that just finished.
+	IntegrationScript = " __sg_d() { printf '\\033]6973;%s\\037%s\\007\\033]133;D;%s\\007' \"$PWD\" \"$HOME\" \"$?\"; }; PROMPT_COMMAND=\"__sg_d${PROMPT_COMMAND:+;$PROMPT_COMMAND}\"; precmd() { __sg_d; }\n"
 )
 
 // Suffix returns the per-command marker used when the shell has no
@@ -37,21 +46,40 @@ type Marker struct {
 	Tag  string // empty for prompt-hook markers
 }
 
-// Segment is one ordered piece of parsed output: either bytes or a marker.
+// CwdReport is the prompt hook's report of the shell's directory and HOME.
+type CwdReport struct {
+	Dir  string
+	Home string
+}
+
+// Segment is one ordered piece of parsed output: bytes, a completion marker
+// or a working-directory report.
 type Segment struct {
 	Data   []byte
 	Marker *Marker
+	Cwd    *CwdReport
 }
 
 // MarkerParser is a streaming filter. Feed returns the chunk split into
-// ordered segments of clean bytes and completion markers, so callers can
-// attribute bytes before and after a marker to different commands. Partial
-// sequences at the end of a chunk are held back until the next chunk.
+// ordered segments of clean bytes, completion markers and directory reports,
+// so callers can attribute bytes before and after a marker to different
+// commands. Partial sequences at the end of a chunk are held back until the
+// next chunk.
 type MarkerParser struct {
 	pending []byte
 }
 
-var prefixBytes = []byte(MarkerPrefix)
+var (
+	prefixBytes    = []byte(MarkerPrefix)
+	cwdPrefixBytes = []byte(CwdPrefix)
+)
+
+// Payload limits: a completion marker is short; a directory report carries
+// two paths.
+const (
+	markerPayloadMax = 48
+	cwdPayloadMax    = 8192
+)
 
 func (p *MarkerParser) Feed(chunk []byte) []Segment {
 	data := chunk
@@ -66,10 +94,10 @@ func (p *MarkerParser) Feed(chunk []byte) []Segment {
 		}
 	}
 	for {
-		i := bytes.Index(data, prefixBytes)
+		i, prefix := nextSequence(data)
 		if i < 0 {
 			// Keep a possible partial prefix at the tail.
-			hold := partialSuffix(data, prefixBytes)
+			hold := max(partialSuffix(data, prefixBytes), partialSuffix(data, cwdPrefixBytes))
 			emit(data[:len(data)-hold])
 			if hold > 0 {
 				p.pending = append([]byte(nil), data[len(data)-hold:]...)
@@ -77,11 +105,15 @@ func (p *MarkerParser) Feed(chunk []byte) []Segment {
 			return segs
 		}
 		emit(data[:i])
-		rest := data[i+len(prefixBytes):]
-		end, termLen := findTerminator(rest)
+		limit := markerPayloadMax
+		if prefix == CwdPrefix {
+			limit = cwdPayloadMax
+		}
+		rest := data[i+len(prefix):]
+		end, termLen := findTerminator(rest, limit)
 		if end < 0 {
-			if len(rest) > 48 { // not a marker after all; emit and move on
-				emit(data[i : i+len(prefixBytes)])
+			if end == -2 || len(rest) > limit { // not a sequence after all; emit and move on
+				emit(data[i : i+len(prefix)])
 				data = rest
 				continue
 			}
@@ -89,6 +121,12 @@ func (p *MarkerParser) Feed(chunk []byte) []Segment {
 			return segs
 		}
 		payload := string(rest[:end])
+		data = rest[end+termLen:]
+		if prefix == CwdPrefix {
+			dir, home, _ := strings.Cut(payload, "\x1f")
+			segs = append(segs, Segment{Cwd: &CwdReport{Dir: dir, Home: home}})
+			continue
+		}
 		m := &Marker{}
 		if j := strings.IndexByte(payload, ';'); j >= 0 {
 			m.Tag = payload[j+1:]
@@ -100,12 +138,26 @@ func (p *MarkerParser) Feed(chunk []byte) []Segment {
 		}
 		m.Exit = code
 		segs = append(segs, Segment{Marker: m})
-		data = rest[end+termLen:]
 	}
 }
 
-// findTerminator locates BEL or ESC \ ending the OSC payload.
-func findTerminator(b []byte) (idx, length int) {
+// nextSequence finds the earliest completion marker or directory report.
+func nextSequence(data []byte) (int, string) {
+	i := bytes.Index(data, prefixBytes)
+	j := bytes.Index(data, cwdPrefixBytes)
+	switch {
+	case i < 0 && j < 0:
+		return -1, ""
+	case j < 0 || i >= 0 && i < j:
+		return i, MarkerPrefix
+	}
+	return j, CwdPrefix
+}
+
+// findTerminator locates BEL or ESC \\ ending the OSC payload within limit
+// bytes. It returns -1 when more data is needed and -2 when the bytes cannot
+// be an OSC payload.
+func findTerminator(b []byte, limit int) (idx, length int) {
 	for i := 0; i < len(b); i++ {
 		switch b[i] {
 		case 0x07:
@@ -114,10 +166,13 @@ func findTerminator(b []byte) (idx, length int) {
 			if i+1 < len(b) && b[i+1] == '\\' {
 				return i, 2
 			}
+			if i+1 < len(b) {
+				return -2, 0
+			}
 			return -1, 0
 		}
-		if i > 40 {
-			return -1, 0
+		if i >= limit {
+			return -2, 0
 		}
 	}
 	return -1, 0

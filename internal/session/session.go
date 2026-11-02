@@ -76,18 +76,25 @@ type Session struct {
 	sawOutput      bool
 	busy           bool
 	graceUntil     time.Time // after a tagged completion in prompt mode: swallow one hook marker
-	running        *op
-	queue          []*op
-	ops            map[string]*op
-	order          []*op
-	viewers        int
-	agentViewers   int
-	humanSinks     map[chan []byte]struct{} // sensitive-mode output goes only here
-	sink           Sink
-	limits         Limits
-	stateNotify    chan struct{}
-	activeGrants   func(sessionID string) int
-	local          *model.LocalConfig
+	// Working directory reported by the prompt hook. cwdKnown is cleared
+	// whenever something may have moved the shell since the last report (an
+	// op started, a typed line), so a policy decision never relies on a stale
+	// directory.
+	cwd, home    string
+	cwdKnown     bool
+	startDir     string // first directory reported by this shell
+	running      *op
+	queue        []*op
+	ops          map[string]*op
+	order        []*op
+	viewers      int
+	agentViewers int
+	humanSinks   map[chan []byte]struct{} // sensitive-mode output goes only here
+	sink         Sink
+	limits       Limits
+	stateNotify  chan struct{}
+	activeGrants func(sessionID string) int
+	local        *model.LocalConfig
 }
 
 type Params struct {
@@ -141,7 +148,7 @@ func (s *Session) viewLocked() model.Session {
 		ID: s.id, Name: s.name, ConnectionID: s.connID, ConnectionName: s.connName, ShellUser: s.shellUser, Kind: s.kind, Target: s.target,
 		State: s.state, Error: s.lastErr, Controller: s.controller, Mode: s.mode, Sensitive: s.sensitive, Busy: s.busy,
 		QueuedOps: len(s.queue), Integration: s.integration, Cols: s.cols, Rows: s.rows, Viewers: s.viewers,
-		AgentViewers: s.agentViewers, CreatedAt: s.createdAt, EndedAt: s.endedAt,
+		AgentViewers: s.agentViewers, CreatedAt: s.createdAt, EndedAt: s.endedAt, Cwd: s.cwd, StartDir: s.startDir,
 	}
 	if s.mode == model.ModeInteractive && !s.interactiveEnd.IsZero() {
 		t := s.interactiveEnd
@@ -210,6 +217,7 @@ func (s *Session) Attach(b term.Backend) {
 	s.parser = term.MarkerParser{}
 	s.integration = "pending"
 	s.ready, s.sawOutput, s.busy = false, false, false
+	s.cwd, s.home, s.cwdKnown, s.startDir = "", "", false, ""
 	s.running = nil
 	s.mode = model.ModeCommand
 	_ = b.Resize(s.cols, s.rows)
@@ -259,6 +267,10 @@ func (s *Session) handleOutput(gen int, chunk []byte) {
 		go s.integrationTimeout(gen)
 	}
 	for _, seg := range s.parser.Feed(chunk) {
+		if seg.Cwd != nil {
+			s.onCwd(*seg.Cwd)
+			continue
+		}
 		if seg.Marker != nil {
 			s.onMarker(*seg.Marker)
 			continue
@@ -305,6 +317,42 @@ func (s *Session) integrationTimeout(gen int) {
 	s.ring.Write([]byte("\r\n\x1b[36m[ShellGate] 未检测到 shell 钩子（bash/zsh 之外的 shell），改为在每条命令后附加完成标记。\x1b[0m\r\n"))
 	s.changed()
 	s.dispatchLocked()
+}
+
+// onCwd records the prompt hook's directory report (lock held). The hook
+// prints it right before its completion marker, so the directory is current
+// when the next op is dispatched.
+func (s *Session) onCwd(r term.CwdReport) {
+	if r.Dir == "" {
+		return
+	}
+	changed := s.cwd != r.Dir || s.startDir == ""
+	s.cwd, s.home, s.cwdKnown = r.Dir, r.Home, true
+	if s.startDir == "" {
+		s.startDir = r.Dir
+	}
+	if changed {
+		s.changed()
+	}
+}
+
+// PolicyState is what the policy needs to know about the shell when it
+// decides an exec op.
+type PolicyState struct {
+	Cwd  string // empty when unknown
+	Home string
+}
+
+// policyStateLocked returns the directory a newly submitted op will start
+// in. It is only known when the shell is idle at a prompt that reported it:
+// with a command running or ops queued ahead, the op runs wherever those
+// leave the shell.
+func (s *Session) policyStateLocked() PolicyState {
+	st := PolicyState{Home: s.home}
+	if s.cwdKnown && s.running == nil && len(s.queue) == 0 && !s.busy {
+		st.Cwd = s.cwd
+	}
+	return st
 }
 
 // onMarker handles one completion marker (lock held).
@@ -537,8 +585,20 @@ func (s *Session) HumanInput(data []byte) error {
 	if s.controller != model.ControlHuman {
 		return ErrHumanInControl // reused: "not your turn"; callers phrase it
 	}
+	s.noteInputLocked(data)
 	_, err := s.backend.Write(data)
 	return err
+}
+
+// noteInputLocked forgets the reported directory once a typed line may run
+// a command (it could be a cd); the next prompt reports it again.
+func (s *Session) noteInputLocked(data []byte) {
+	for _, b := range data {
+		if b == '\r' || b == '\n' {
+			s.cwdKnown = false
+			return
+		}
+	}
 }
 
 // AgentInput is raw input in interactive mode.
@@ -551,6 +611,7 @@ func (s *Session) AgentInput(agent string, data []byte) error {
 	if s.mode != model.ModeInteractive || time.Now().After(s.interactiveEnd) {
 		return ErrNotInteractive
 	}
+	s.noteInputLocked(data)
 	_, err := s.backend.Write(data)
 	if err == nil {
 		preview := string(data)
@@ -770,6 +831,7 @@ func (s *Session) dispatchLocked() {
 	x.State = model.OpRunning
 	s.running = x
 	s.busy = true
+	s.cwdKnown = false // the command may change directory
 	line := x.Command
 	if x.Marker == model.MarkerSuffix || s.integration == "suffix" {
 		x.Marker = model.MarkerSuffix

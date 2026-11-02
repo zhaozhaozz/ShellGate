@@ -87,7 +87,7 @@ Quick local shell without a saved connection: `POST /api/sessions` body `{name?,
 ### Sessions
 
 - `GET /api/sessions?all=1` → `Session[]` (live ones; `all=1` includes terminated history)
-- `GET /api/sessions/{id}` → `Session` (`shell_user` = OS account the shell runs as: the service user for local shells, the remote user for SSH)
+- `GET /api/sessions/{id}` → `Session` (`shell_user` = OS account the shell runs as: the service user for local shells, the remote user for SSH; `cwd` = last directory the shell hook reported, `start_dir` = the first one, both absent for shells without the hook)
 - `PATCH /api/sessions/{id}` `{name}` → `Session`
 - `POST /api/sessions/{id}/reconnect` `{credential?}` → `{"session"}` / `{"challenge"}` (only when `state == disconnected`; starts a new shell under the same id; grants stay valid)
 - `POST /api/sessions/{id}/terminate` → `Session`

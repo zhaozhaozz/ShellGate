@@ -174,8 +174,10 @@ type Session struct {
 	RunningOp        string       `json:"running_op,omitempty"` // op currently executing
 	QueuedOps        int          `json:"queued_ops"`
 	PendingApprovals int          `json:"pending_approvals"`
-	WaitingHuman     int          `json:"waiting_human"` // assist requests awaiting the human
-	Integration      string       `json:"integration"`   // "pending" | "prompt" | "suffix"
+	WaitingHuman     int          `json:"waiting_human"`       // assist requests awaiting the human
+	Integration      string       `json:"integration"`         // "pending" | "prompt" | "suffix"
+	Cwd              string       `json:"cwd,omitempty"`       // last directory reported by the shell hook
+	StartDir         string       `json:"start_dir,omitempty"` // first directory reported by this shell
 	Cols             int          `json:"cols"`
 	Rows             int          `json:"rows"`
 	Viewers          int          `json:"viewers"` // connected human terminals

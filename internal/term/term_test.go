@@ -104,3 +104,40 @@ func TestStripANSI(t *testing.T) {
 		t.Fatal("CR overwrite not collapsed")
 	}
 }
+
+func TestMarkerParserReportsCwdBeforeMarker(t *testing.T) {
+	p := &MarkerParser{}
+	in := "out\r\n\x1b]6973;/home/me/my proj\x1f/home/me\x07\x1b]133;D;0\x07$ "
+	var segs []Segment
+	// Split inside both sequences to exercise the hold-back logic.
+	for _, c := range []string{in[:9], in[9:30], in[30:45], in[45:]} {
+		segs = append(segs, p.Feed([]byte(c))...)
+	}
+	var out strings.Builder
+	var order []string
+	for _, s := range segs {
+		switch {
+		case s.Cwd != nil:
+			if s.Cwd.Dir != "/home/me/my proj" || s.Cwd.Home != "/home/me" {
+				t.Fatalf("cwd report = %+v", s.Cwd)
+			}
+			order = append(order, "cwd")
+		case s.Marker != nil:
+			order = append(order, "marker")
+		default:
+			out.Write(s.Data)
+		}
+	}
+	if out.String() != "out\r\n$ " {
+		t.Fatalf("clean output %q", out.String())
+	}
+	if strings.Join(order, ",") != "cwd,marker" {
+		t.Fatalf("order = %v", order)
+	}
+}
+
+func TestIntegrationScriptReportsCwd(t *testing.T) {
+	if !strings.Contains(IntegrationScript, `"$PWD" "$HOME" "$?"`) || !strings.Contains(IntegrationScript, `\033]6973;`) {
+		t.Fatalf("integration script does not report the directory: %q", IntegrationScript)
+	}
+}

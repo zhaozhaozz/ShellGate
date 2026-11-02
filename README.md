@@ -87,7 +87,7 @@ The web terminal ships MesloLGS NF (the Nerd Font build of Meslo used by powerle
 
 ## How command completion is detected
 
-After the shell starts, ShellGate types one POSIX line that defines a hook printing `OSC 133;D;<exit>` before every prompt (bash `PROMPT_COMMAND`, zsh `precmd`). The marker is stripped from what humans see. For shells without the hook (sh/dash), or when the agent passes `--marker suffix` for a nested shell, the marker is appended to the command itself. A command whose marker never arrives stays `running` until the agent interrupts it or its timeout reports `unknown`; the session's `busy` flag tells agents the prompt is not back.
+After the shell starts, ShellGate types one POSIX line that defines a hook printing `OSC 133;D;<exit>` before every prompt (bash `PROMPT_COMMAND`, zsh `precmd`). The same hook reports `$PWD` and `$HOME` just before the marker, so the command policy can resolve relative paths against the directory the next command will run in. Both are stripped from what humans see. The directory counts as known only while the shell sits at a prompt that reported it: once an agent command starts or someone types a line, it is unknown again until the next prompt, and relative paths are then treated as outside every whitelist. For shells without the hook (sh/dash), or when the agent passes `--marker suffix` for a nested shell, the marker is appended to the command itself. A command whose marker never arrives stays `running` until the agent interrupts it or its timeout reports `unknown`; the session's `busy` flag tells agents the prompt is not back.
 
 ## Development
 
