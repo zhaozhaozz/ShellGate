@@ -197,7 +197,7 @@ if command -v sshd >/dev/null || [ -x /usr/sbin/sshd ]; then
   check "proxy password kept out of the URL" "$(echo "$SP" | jq "(d['url'], d['has_password'], 's3cret' in json.dumps(d))")" "('socks5://alice@127.0.0.1:$SOCKSPORT', True, False)"
   SPID=$(echo "$SP" | jq "d['id']")
   HPID=$(human -d "{\"name\":\"http\",\"url\":\"http://127.0.0.1:$HTTPPORT\"}" "$B/api/proxies" | jq "d['id']")
-  check "proxy test opens a tunnel" "$(human -d "{\"target\":\"127.0.0.1:$UPPORT\"}" "$B/api/proxies/$SPID/test" | jq "d['ok']")" True
+  check "proxy test reports proxy and target separately" "$(human -d "{\"target\":\"127.0.0.1:$UPPORT\"}" "$B/api/proxies/$SPID/test" | jq "(d['proxy_ok'], d['target_status'], d.get('banner','').startswith('SSH-2.0'))")" "(True, 'responded', True)"
   VS=$(conn via-socks "$SPID")
   check "session opens through the chosen proxy" "$(open_state "$VS" up-socks)" running
   check "SOCKS5 proxy carried the connection" "$(grep -c "127.0.0.1:$UPPORT" "$DIR/socks.log")" 2
@@ -214,7 +214,9 @@ if command -v sshd >/dev/null || [ -x /usr/sbin/sshd ]; then
   check "used proxy cannot be deleted" "$(curl -s -b "$CJ" -X DELETE -o /dev/null -w '%{http_code}' "$B/api/proxies/$SPID")" 409
   BPID=$(human -d "{\"name\":\"bad\",\"url\":\"socks5://alice:wrong@127.0.0.1:$SOCKSPORT\"}" "$B/api/proxies" | jq "d['id']")
   WX=$(conn bad-proxy "$BPID")
-  check "wrong proxy password fails with a clear error" "$(human -d '{"name":"bad-px"}' "$B/api/connections/$WX/sessions" | jq "(d.get('code'), '用户名或密码' in d.get('error',''))")" "('connect_failed', True)"
+  RW=$(human -d '{"name":"bad-px"}' "$B/api/connections/$WX/sessions")
+  check "wrong proxy password fails with a clear error" "$(echo "$RW" | jq "(d.get('code'), '用户名或密码' in d.get('error',''))")" "('connect_failed', True)"
+  check "connect log separates proxy and SSH stages" "$(human "$B/api/connect-attempts/$(echo "$RW" | jq "d['attempt_id']")/log" | jq "(any('代理已连接' in l for l in d['lines']), any('SSH 服务器已响应' in l for l in d['lines']))")" "(True, False)"
   check "proxy URL is validated" "$(human -d '{"name":"x","url":"socks4://h:1080"}' -o /dev/null -w '%{http_code}' "$B/api/proxies")" 400
   check "unknown proxy id rejected" "$(human -d '{"name":"x","kind":"ssh","ssh":{"host":"h","user":"u","proxy_id":"prx_nope"}}' -o /dev/null -w '%{http_code}' "$B/api/connections")" 400
 

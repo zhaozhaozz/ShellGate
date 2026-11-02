@@ -40,7 +40,7 @@ resolved through ssh_config at connect time. `alias` marks connections imported 
 - `POST /api/proxies` `{name?, url, password?, is_default?}` → `Proxy` (201). `url` is `socks5://`, `socks5h://` (the proxy resolves the target name), `http://` or `https://` `[user@]host:port`; a password written into it (`user:pass@`) is moved to the sealed password. `name` defaults to `host:port`.
 - `PUT /api/proxies/{id}` `{name?, url, password?, clear_password?, is_default?}` → `Proxy` (password omitted = keep). `is_default: true` makes it the only default; `false` clears it if it was the default.
 - `DELETE /api/proxies/{id}` → 204; `409 in_use` while connections pick it explicitly. Deleting the default leaves connections that follow the default going direct.
-- `POST /api/proxies/{id}/test` `{target: "host:port"}` → `{ok, target, error?, elapsed_ms}` — opens and closes a tunnel to `target` through the proxy.
+- `POST /api/proxies/{id}/test` `{target: "host:port"}` → `{target, proxy_ok, error?, proxy_ms, target_status?, target_ms?, banner?}` — asks the proxy for a tunnel to `target`, then waits up to 12 s for the target's first bytes. The stages are reported separately because many proxies accept before they have reached the target: `target_status` is `responded` (data arrived; `banner` is its first line, e.g. `SSH-2.0-…`), `closed` (the proxy closed the tunnel without data: it could not reach the target) or `silent` (nothing arrived; normal for services where the client speaks first).
 
 ### Key pairs (managed by ShellGate)
 

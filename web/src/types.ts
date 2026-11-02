@@ -100,7 +100,16 @@ export interface Proxy {
   created_at: string;
   updated_at: string;
 }
-export interface ProxyTestResult { ok: boolean; target: string; error?: string; elapsed_ms: number }
+// Proxy test: the proxy accepting the request and the target answering are reported separately.
+export interface ProxyTestResult {
+  target: string;
+  proxy_ok: boolean;
+  error?: string;
+  proxy_ms: number;
+  target_status?: "responded" | "closed" | "silent";
+  target_ms?: number;
+  banner?: string;
+}
 
 export interface Credential { password?: string; private_key?: string; passphrase?: string }
 

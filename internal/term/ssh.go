@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -88,12 +89,11 @@ func DialSSH(ctx context.Context, o SSHOptions) (Backend, string, error) {
 		// Only the first hop goes through the proxy; later hops are tunnelled
 		// through the SSH connection of the previous one.
 		dial = func(ctx context.Context, addr string) (net.Conn, error) {
-			o.logf("经代理 %s 连接 %s", p, addr)
-			c, err := p.DialContext(ctx, &nd, addr)
-			if err == nil {
-				o.logf("代理隧道已建立")
+			c, err := p.DialContextLog(ctx, &nd, addr, o.logf)
+			if err != nil {
+				return nil, err
 			}
-			return c, err
+			return &proxiedConn{Conn: c, proxy: p}, nil
 		}
 	}
 
@@ -255,12 +255,23 @@ func dialClient(ctx context.Context, dial dialFunc, ep endpoint, o SSHOptions) (
 	addr := ep.addr()
 	o.logf("连接 %s …", addr)
 	t0 := time.Now()
-	conn, err := dial(ctx, addr)
+	raw, err := dial(ctx, addr)
 	if err != nil {
 		o.logf("TCP 连接失败：%v", err)
 		return nil, "", fmt.Errorf("dial %s: %w", addr, err)
 	}
-	o.logf("TCP 已连接 %s（%.0f ms），开始 SSH 握手（用户 %s）", conn.RemoteAddr(), float64(time.Since(t0).Microseconds())/1000, ep.user)
+	pc, viaProxy := raw.(*proxiedConn)
+	if viaProxy {
+		o.logf("等待目标 SSH 服务器 %s 响应（用户 %s）", addr, ep.user)
+	} else {
+		o.logf("TCP 已连接 %s（%.0f ms），等待 SSH 服务器响应（用户 %s）", raw.RemoteAddr(), float64(time.Since(t0).Microseconds())/1000, ep.user)
+	}
+	// The first bytes from the server are its SSH version line: only then is
+	// the target known to be reached (through a proxy that answered early,
+	// the TCP / proxy steps above do not prove it).
+	conn := &firstReadConn{Conn: raw, start: time.Now(), onFirst: func(d time.Duration) {
+		o.logf("SSH 服务器已响应（%d ms），SSH 连接已建立，开始握手", d.Milliseconds())
+	}}
 	// Auth prompts may take minutes (the user answers in the browser), so the
 	// handshake deadline is governed by ctx rather than a fixed timeout.
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
@@ -271,6 +282,15 @@ func dialClient(ctx context.Context, dial dialFunc, ep endpoint, o SSHOptions) (
 		if ctx.Err() != nil {
 			o.logf("已取消：%v", ctx.Err())
 			return nil, "", fmt.Errorf("connect cancelled: %w", ctx.Err())
+		}
+		if !conn.gotData() {
+			// Closed before the server said anything.
+			if viaProxy {
+				err = fmt.Errorf("代理 %s 接受了请求，但 %.0f 秒内没有收到 %s 的任何数据就断开了：代理很可能连不上目标（检查代理的规则 / 出口节点，以及目标地址、端口和防火墙）：%w",
+					pc.proxy.Addr, time.Since(conn.start).Seconds(), addr, err)
+			} else {
+				err = fmt.Errorf("TCP 已连接，但 %s 没有发送 SSH 版本信息就断开了（端口可能不是 SSH 服务，或被防火墙 / 负载均衡中断）：%w", addr, err)
+			}
 		}
 		o.logf("握手/认证失败：%v", err)
 		return nil, "", fmt.Errorf("ssh %s: %w", addr, err)
@@ -442,3 +462,27 @@ func (b *sshBackend) Wait() error {
 	}
 	return fmt.Errorf("ssh connection lost: %v", err)
 }
+
+// proxiedConn marks a connection that goes through a proxy.
+type proxiedConn struct {
+	net.Conn
+	proxy *Proxy
+}
+
+// firstReadConn calls onFirst once, when the first bytes arrive.
+type firstReadConn struct {
+	net.Conn
+	start   time.Time
+	onFirst func(time.Duration)
+	got     atomic.Bool
+}
+
+func (c *firstReadConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if n > 0 && c.got.CompareAndSwap(false, true) {
+		c.onFirst(time.Since(c.start))
+	}
+	return n, err
+}
+
+func (c *firstReadConn) gotData() bool { return c.got.Load() }

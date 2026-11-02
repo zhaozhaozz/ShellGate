@@ -67,10 +67,34 @@ func (p *Proxy) String() string {
 
 // DialContext opens a TCP tunnel to addr through the proxy.
 func (p *Proxy) DialContext(ctx context.Context, nd *net.Dialer, addr string) (net.Conn, error) {
+	return p.DialContextLog(ctx, nd, addr, nil)
+}
+
+// kind names the proxy protocol for logs.
+func (p *Proxy) kind() string {
+	if strings.HasPrefix(p.Scheme, "socks") {
+		return "SOCKS5"
+	}
+	return "HTTP CONNECT"
+}
+
+// DialContextLog is DialContext reporting each stage to logf (may be nil):
+// reaching the proxy and the proxy accepting the request are logged
+// separately. A proxy that accepts only promises to try: many (Clash, for
+// one) answer before they have reached the target, so whether the target is
+// reachable shows only when it sends data.
+func (p *Proxy) DialContextLog(ctx context.Context, nd *net.Dialer, addr string, logf func(format string, a ...any)) (net.Conn, error) {
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	logf("连接代理 %s（%s）…", p.Addr, p.kind())
+	t0 := time.Now()
 	conn, err := nd.DialContext(ctx, "tcp", p.Addr)
 	if err != nil {
 		return nil, fmt.Errorf("连接代理 %s 失败：%w", p.Addr, err)
 	}
+	logf("代理已连接（%d ms），请求代理转发到 %s", time.Since(t0).Milliseconds(), addr)
+	t1 := time.Now()
 	// The proxy handshake is bounded by the dial timeout (and the context);
 	// the tunnel itself has no deadline.
 	var dl time.Time
@@ -106,6 +130,7 @@ func (p *Proxy) DialContext(ctx context.Context, nd *net.Dialer, addr string) (n
 		return nil, err
 	}
 	_ = conn.SetDeadline(time.Time{})
+	logf("代理已接受转发请求（%d ms）；目标是否连通，以收到目标服务器的数据为准", time.Since(t1).Milliseconds())
 	return tunnel, nil
 }
 

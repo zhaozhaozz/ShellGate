@@ -191,13 +191,29 @@ function ProxyTestDialog({ proxy, onClose }: { proxy: Proxy; onClose: () => void
     <Modal title={`测试代理：${proxy.name}`} onClose={onClose} foot={<button className="btn" onClick={onClose}>关闭</button>}>
       <form className="inline" onSubmit={run}>
         <input type="text" className="mono" value={target} onChange={(e) => setTarget(e.target.value)} placeholder="host:port" />
-        <button className="btn primary" type="submit" disabled={busy || !target.trim()}>{busy ? "连接中…" : "经代理连接"}</button>
+        <button className="btn primary" type="submit" disabled={busy || !target.trim()}>{busy ? "测试中…" : "测试"}</button>
       </form>
-      <p className="note">经 <span className="mono">{proxy.url}</span> 建立到目标的 TCP 隧道后立即关闭，用来检查地址、认证和代理是否放行该目标。</p>
+      <p className="note">经 <span className="mono">{proxy.url}</span> 请求连接目标，再等最多 12 秒看目标是否发来数据。很多代理在连上目标之前就会回复成功，所以两步分开显示；SSH 服务器会先发送版本信息，适合用来测试。</p>
       {err && <div className="err">{err}</div>}
-      {res && (res.ok
-        ? <div className="inline"><Badge tone="green">成功</Badge><span>已经代理连到 <span className="mono">{res.target}</span>（{res.elapsed_ms} ms）</span></div>
-        : <div className="err">失败（{res.elapsed_ms} ms）：{res.error}</div>)}
+      {res && (
+        <div className="test-stages">
+          <div className="inline">
+            <span className="stage">1. 代理</span>
+            {res.proxy_ok
+              ? <><Badge tone="green">已接受请求</Badge><span className="note">{res.proxy_ms} ms</span></>
+              : <><Badge tone="red">失败</Badge><span className="note">{res.proxy_ms} ms</span></>}
+          </div>
+          {!res.proxy_ok && <div className="err">{res.error}</div>}
+          {res.proxy_ok && (
+            <div className="inline">
+              <span className="stage">2. 目标 <span className="mono">{res.target}</span></span>
+              {res.target_status === "responded" && <><Badge tone="green">已响应</Badge><span className="note">{res.target_ms} ms</span>{res.banner && <span className="mono note">{res.banner}</span>}</>}
+              {res.target_status === "closed" && <><Badge tone="red">未连通</Badge><span>代理在 {((res.target_ms ?? 0) / 1000).toFixed(1)} 秒后断开、没有收到任何数据：代理连不上目标，请检查代理的规则 / 出口节点和目标端口。</span></>}
+              {res.target_status === "silent" && <><Badge tone="amber">未收到数据</Badge><span className="note">12 秒内目标没有发来数据。HTTP / HTTPS 等需要客户端先发送的服务属正常；SSH 服务器应该会立即响应。</span></>}
+            </div>
+          )}
+        </div>
+      )}
     </Modal>
   );
 }

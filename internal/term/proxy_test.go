@@ -273,3 +273,48 @@ func TestParseProxy(t *testing.T) {
 		}
 	}
 }
+
+// TestSSHThroughProxyThatCannotReachTarget mimics proxies (Clash and others)
+// that accept the request, then close the tunnel when the target is
+// unreachable: the error must say the target never answered, and the log
+// must keep "proxy accepted" apart from "SSH server responded".
+func TestSSHThroughProxyThatCannotReachTarget(t *testing.T) {
+	// A target that accepts and closes without sending anything stands in
+	// for the proxy giving up.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			time.Sleep(200 * time.Millisecond)
+			c.Close()
+		}
+	}()
+	tp := &testProxy{}
+	p, _ := ParseProxy("socks5://" + tp.serve(t, "socks5"))
+	host, port, _ := net.SplitHostPort(ln.Addr().String())
+	n, _ := strconv.Atoi(port)
+	var mu sync.Mutex
+	var lines []string
+	_, _, err = DialSSH(context.Background(), SSHOptions{Host: host, Port: n, User: "u", Password: "x", Proxy: p,
+		KnownHosts: t.TempDir() + "/known_hosts", Timeout: 5 * time.Second,
+		Log: func(l string) { mu.Lock(); lines = append(lines, l); mu.Unlock() }})
+	if err == nil || !strings.Contains(err.Error(), "代理很可能连不上目标") {
+		t.Fatalf("error = %v", err)
+	}
+	log := strings.Join(lines, "\n")
+	for _, want := range []string{"代理已连接", "代理已接受转发请求", "等待目标 SSH 服务器"} {
+		if !strings.Contains(log, want) {
+			t.Fatalf("log misses %q:\n%s", want, log)
+		}
+	}
+	if strings.Contains(log, "SSH 服务器已响应") {
+		t.Fatalf("no SSH response was received:\n%s", log)
+	}
+}
