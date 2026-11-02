@@ -9,7 +9,7 @@ import { categoryLabel } from "../policy";
 import type { Action, Connection, ConnectionPolicy, OpKind, PolicyTestResult, PolicyView, Rule, Session } from "../types";
 import { errMsg, fmtTime } from "../util";
 
-type Tab = "simple" | "file" | "temp";
+type Tab = "simple" | "file" | "temp" | "test";
 
 export function Policy() {
   const [view, setView] = useState<PolicyView | null>(null);
@@ -26,11 +26,12 @@ export function Policy() {
       </div>
       {err && <div className="err">{err}</div>}
       {view?.load_error && <div className="err">已保存的规则文件无法加载，当前使用内置默认规则：{view.load_error}</div>}
-      <TestBox />
-      <Tabs<Tab> value={tab} onChange={setTab} items={[{ key: "simple", label: "简单设置" }, { key: "file", label: "规则文件" }, { key: "temp", label: "临时放行" }]} />
+      <Tabs<Tab> value={tab} onChange={setTab} items={[{ key: "simple", label: "简单设置" }, { key: "file", label: "规则文件" }, { key: "temp", label: "临时放行" }, { key: "test", label: "测试命令" }]} />
       {tab === "simple" && view && <SimpleSettings view={view} onView={setView} />}
       {tab === "file" && view && <RuleFile view={view} onView={setView} />}
       {tab === "temp" && <TempRules />}
+      {/* Kept mounted: switching away to change a setting and back keeps the command and result. */}
+      <div hidden={tab !== "test"}><TestBox /></div>
     </>
   );
 }
