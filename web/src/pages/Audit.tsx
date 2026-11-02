@@ -90,7 +90,7 @@ export function Audit() {
                   <td className="mono nowrap">{fmtTime(e.ts)}</td>
                   <td className="nowrap">{TYPE_LABEL[e.type] ?? e.type}<div className="note mono">{e.type}</div></td>
                   <td>{e.session_id ? <Link to={`/sessions/${e.session_id}`} title={e.session_id}>{sessionName(e.session_id) ?? <span className="mono">{e.session_id}</span>}</Link> : <span className="note">-</span>}</td>
-                  <td>{e.agent ? (ACTOR_LABEL[e.agent] ?? <span className="mono">{e.agent}</span>) : <span className="note">-</span>}</td>
+                  <td><Actor agent={e.agent} /></td>
                   <td>{e.detail && Object.keys(e.detail).length > 0
                     ? <details><summary className="note">{summary(e.detail)}</summary><pre className="snippet">{JSON.stringify({ ...e.detail, ...(e.op_id ? { op_id: e.op_id } : {}) }, null, 2)}</pre></details>
                     : e.op_id ? <span className="note mono">{e.op_id}</span> : <span className="note">-</span>}</td>
@@ -103,6 +103,16 @@ export function Audit() {
       )}
     </>
   );
+}
+
+// Actor shows who acted: agents are recorded as "<grant id>/<agent name>",
+// so the name leads and the grant id moves into the tooltip.
+function Actor({ agent }: { agent?: string }) {
+  if (!agent) return <span className="note">-</span>;
+  if (ACTOR_LABEL[agent]) return <>{ACTOR_LABEL[agent]}</>;
+  const i = agent.indexOf("/");
+  if (agent.startsWith("grant_") && i > 0) return <span title={agent.slice(0, i)}>{agent.slice(i + 1)} <span className="note">Agent</span></span>;
+  return <span className="mono">{agent}</span>;
 }
 
 // summary leads with the field a human looks for first (the command, the
