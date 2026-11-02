@@ -9,7 +9,7 @@ import { errMsg, fmtTime } from "../util";
 // internal/session. Unknown types fall back to the raw code.
 const TYPE_LABEL: Record<string, string> = {
   "op.submit": "提交请求", "op.start": "开始执行", "op.finish": "执行结束", "op.approve": "批准", "op.deny": "拒绝",
-  "assist.resolve": "协助完成", input: "交互输入", interrupt: "中断前台（Ctrl-C）",
+  "assist.resolve": "协助完成", input: "交互模式按键", interrupt: "中断前台（Ctrl-C）",
   "control.human": "人类接管", "control.agent": "交还 Agent", "mode.interactive": "进入交互模式", "mode.command": "回到命令模式",
   "sensitive.enter": "进入敏感模式", "sensitive.exit": "结束敏感模式",
   "session.create": "创建会话", "session.attach": "Shell 已连接", "session.disconnect": "连接断开", "session.connect_fail": "连接失败", "session.terminate": "终止会话",

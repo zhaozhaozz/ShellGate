@@ -23,8 +23,8 @@ export function ApprovalCard({ op, sessionName, showSession, onChanged }: { op: 
       {showSession && <div className="meta">会话：<Link to={`/sessions/${op.session_id}`}>{sessionName ?? op.session_id}</Link></div>}
       {op.kind === "exec" && <pre className="cmd">{op.command}</pre>}
       {op.kind === "interact" && (
-        <div className="body">申请进入<b>授权交互模式</b> {op.duration ? `（${fmtDuration(op.duration)}）` : ""}{op.message ? `：${op.message}` : ""}
-          <div className="note">交互模式下 Agent 的按键不再逐条审核，直到时限结束或你收回。</div>
+        <div className="body">申请进入<b>交互模式</b> {op.duration ? `（${fmtDuration(op.duration)}）` : ""}{op.message ? `：${op.message}` : ""}
+          <div className="note">交互模式：Agent 不再提交整条命令，而是直接向终端发送按键（用于 vim、y/N 确认等），这些按键不经命令策略逐条审核，直到时限结束或你收回。</div>
         </div>
       )}
       {isAssist && (

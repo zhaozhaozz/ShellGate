@@ -287,7 +287,7 @@ func (s *Service) sshAdvertised() (host string, port string) {
 
 func (s *Service) ticket(g model.Grant, v model.Session, token string) GrantResult {
 	base := strings.TrimRight(s.cfg.PublicURL, "/")
-	capsCN := map[model.Capability]string{model.CapObserve: "观察输出", model.CapExec: "提交命令", model.CapInteract: "交互式输入", model.CapAssist: "请求人工协助"}
+	capsCN := map[model.Capability]string{model.CapObserve: "观察输出", model.CapExec: "提交命令", model.CapInteract: "交互模式（直接发送按键）", model.CapAssist: "请求人工协助"}
 	var caps []string
 	for _, c := range g.Capabilities {
 		caps = append(caps, capsCN[c])
@@ -335,21 +335,21 @@ func (s *Service) ticket(g model.Grant, v model.Session, token string) GrantResu
 		"接入方式（CLI，sgsh 是 ShellGate 的命令行助手）：",
 		indent(cli),
 		"退出码：命令自身的退出码；126 被拒绝；125 已取消/结果未知；124 超时仍在运行（用 sgsh wait <op>）；75 人类正在控制或敏感模式（稍后重试或 sgsh assist 请求协助）；77 授权已撤销或过期。",
-		"需要键盘交互时用 sgsh interact 申请交互模式再 sgsh input；需要密码/MFA 时用 sgsh assist --sensitive 交给人类。",
+		"尽量只用 sgsh exec 提交命令；能加 -y、--yes、--no-pager、DEBIAN_FRONTEND=noninteractive 之类参数避免交互的，优先这样做。只有必须按键操作的程序（编辑器、y/N 确认、全屏程序）才用交互模式：它需要授权里单独开通「交互模式」能力，每次进入还要人工批准，期间按键不逐条审核；用 sgsh interact --reason 说明原因申请，sgsh input 发送按键，用完立即 sgsh interact-end。需要密码/MFA 时用 sgsh assist --sensitive 交给人类。",
 		rules,
 	}, "\n")
 	notes.MCP = strings.Join([]string{
 		intro,
 		fmt.Sprintf("接入方式（MCP，Streamable HTTP）：地址 %s/mcp，请求头 Authorization: Bearer %s。客户端配置：", base, token),
 		indent(string(mcpJSON)),
-		"工具：session_info 查看状态；exec_command 提交单行命令，用 wait_operation / get_operation 取结果与退出码；read_output 读终端；request_interactive + send_input 处理交互程序；request_assist 交给人类处理密码/MFA。",
+		"工具：session_info 查看状态；exec_command 提交单行命令，用 wait_operation / get_operation 取结果与退出码；read_output 读终端；尽量不用交互模式（request_interactive + send_input）：只在必须按键操作时使用，它需要授权里单独开通并经人工批准，用完立即 end_interactive；request_assist 交给人类处理密码/MFA。",
 		rules,
 	}, "\n")
 	if sshCmd != "" {
 		notes.SSH = strings.Join([]string{
 			intro,
 			"接入方式（SSH，用任意 ssh 客户端）：",
-			indent(fmt.Sprintf("%s 'pwd'      # 提交单条命令并等待结果\n%s            # 附加到会话（自动申请交互模式）", sshCmd, sshCmd)),
+			indent(fmt.Sprintf("%s 'pwd'      # 提交单条命令并等待结果\n%s            # 不带命令会附加到终端并申请交互模式（需单独开通、经人工批准；尽量不用）", sshCmd, sshCmd)),
 			fmt.Sprintf("用户名 %s 是目标 shell 的真实用户；密码就是令牌 %s（不是目标服务器的密码）。", sshUser, token),
 			"单条命令的退出码即命令自身状态；126 被拒绝；125 已取消/结果未知；124 超时。命令可能等待人工批准，请耐心等待。",
 			rules,

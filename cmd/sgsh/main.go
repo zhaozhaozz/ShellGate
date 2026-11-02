@@ -373,6 +373,8 @@ func usage() {
   sgsh op <id> [--output] | wait <id> [--timeout N] | cancel <id>
   sgsh interrupt
   sgsh interact [--duration N] [--reason TEXT] | interact-end
+                          (last resort: needs the interact capability and human approval;
+                           prefer exec with -y / --yes / --no-pager)
   sgsh input <text>       (escapes: \n \r \t \e \xHH; --raw to disable)
   sgsh assist [--sensitive] [--timeout N] <message>
 Exit codes for exec: the command's status; 126 denied; 125 cancelled/unknown; 124 still running after --wait.

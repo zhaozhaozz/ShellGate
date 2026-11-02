@@ -27,8 +27,11 @@ export function ControllerBadge({ controller, big }: { controller: Controller; b
   return <span className={`ctl-badge ${human ? "human" : "agent"} ${big ? "big" : ""}`}>{human ? "人类控制" : "Agent 控制"}</span>;
 }
 
+// MODE_HELP defines the two agent modes wherever they are shown.
+export const MODE_HELP = "交互模式：Agent 在限定时间内直接向终端发送按键（用于 vim、y/N 确认、全屏程序等），按键不经命令策略逐条审核，只审核能否进入、允许多久。命令模式：Agent 提交整条命令，每条都经命令策略审核。";
+
 export function ModeBadge({ mode }: { mode: Mode }) {
-  return mode === "interactive" ? <Badge tone="teal">交互模式</Badge> : <Badge tone="grey">命令模式</Badge>;
+  return mode === "interactive" ? <Badge tone="teal" title={MODE_HELP}>交互模式</Badge> : <Badge tone="grey" title={MODE_HELP}>命令模式</Badge>;
 }
 
 export function OpStateBadge({ state }: { state: OpState }) {
@@ -48,7 +51,7 @@ export function OpStateBadge({ state }: { state: OpState }) {
 }
 
 export function OpKindLabel({ kind }: { kind: OpKind }) {
-  const m: Record<OpKind, string> = { exec: "命令", interact: "请求交互", assist: "请求协助" };
+  const m: Record<OpKind, string> = { exec: "命令", interact: "申请交互模式", assist: "请求协助" };
   return <span className="kind">{m[kind] ?? kind}</span>;
 }
 
@@ -62,7 +65,7 @@ export function ActionBadge({ action }: { action: Action }) {
   return <Badge tone={x.tone}>{x.label}</Badge>;
 }
 
-export const CAP_LABEL: Record<Capability, string> = { observe: "观察", exec: "提交命令", interact: "交互输入", assist: "请求协助" };
+export const CAP_LABEL: Record<Capability, string> = { observe: "观察", exec: "提交命令", interact: "交互模式", assist: "请求协助" };
 export function CapChips({ caps }: { caps: Capability[] }) {
   return <span className="chips">{caps.map((c) => <Badge key={c} tone="teal">{CAP_LABEL[c] ?? c}</Badge>)}</span>;
 }

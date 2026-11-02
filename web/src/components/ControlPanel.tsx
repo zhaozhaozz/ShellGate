@@ -3,6 +3,7 @@ import { post } from "../api";
 import type { Session } from "../types";
 import { errMsg } from "../util";
 import { useToast } from "./Toast";
+import { MODE_HELP } from "./Bits";
 
 const INTERACT_MINUTES = [["5", "5 分钟"], ["15", "15 分钟"], ["60", "1 小时"]] as const;
 
@@ -48,16 +49,16 @@ export function ControlPanel({ session, onSession, onReconnect, onTerminate }: {
       <div className="control-group">
         <h3>操作模式</h3>
         {session.mode === "interactive"
-          ? <button className="btn" disabled={busy} onClick={() => call("mode", { mode: "command" }, "已回到命令审核模式")}>结束交互模式</button>
+          ? <button className="btn" disabled={busy} onClick={() => call("mode", { mode: "command" }, "已回到命令模式")}>结束交互模式</button>
           : (
             <span className="inline">
-              <button className="btn" disabled={busy || !running} onClick={() => call("mode", { mode: "interactive", duration: Number(mins) * 60 }, "已允许 Agent 交互")}>允许交互</button>
+              <button className="btn" disabled={busy || !running} onClick={() => call("mode", { mode: "interactive", duration: Number(mins) * 60 }, "已让 Agent 进入交互模式")}>允许进入交互模式</button>
               <select value={mins} onChange={(e) => setMins(e.target.value)} disabled={busy}>
                 {INTERACT_MINUTES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
               </select>
             </span>
           )}
-        <span className="hint">命令模式逐条审核命令；交互模式只审核“是否允许进入、允许多久”，不逐条审核按键。</span>
+        <span className="hint">{MODE_HELP}</span>
       </div>
 
       <div className="control-group stops">

@@ -42,7 +42,7 @@ function GeneralSettings() {
       <form className="panel-body settings-grid" onSubmit={save}>
         <div className="field"><label>Agent 申请交互模式时</label>
           <select value={s.default_interact_action} onChange={(e) => setS({ ...s, default_interact_action: e.target.value as Action })}><option value="allow">允许</option><option value="ask">询问</option><option value="deny">拒绝</option></select>
-          <span className="hint">交互模式申请不是命令，不经过命令策略。</span></div>
+          <span className="hint">交互模式：Agent 在限定时间内直接向终端发送按键（vim、y/N 确认等），按键不经命令策略逐条审核，所以进入前要审批，建议保持「询问」。Agent 还需要授权里开通「交互模式」能力才能申请。</span></div>
         <div className="field"><label>交互模式最长秒数</label><input type="number" value={s.max_interactive_seconds} onChange={num("max_interactive_seconds")} /></div>
         <div className="field"><label>审计保留天数</label><input type="number" value={s.audit_retention_days} onChange={num("audit_retention_days")} /><span className="hint">0 表示永久保留。</span></div>
         <div className="field"><label>会话输出缓冲（字节）</label><input type="number" value={s.output_buffer_bytes} onChange={num("output_buffer_bytes")} /><span className="hint">重新打开会话时回放的滚动缓冲，新会话生效。</span></div>

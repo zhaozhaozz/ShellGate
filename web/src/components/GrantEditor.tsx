@@ -8,7 +8,7 @@ import { useToast } from "./Toast";
 // Editable capabilities: observe is always granted and not shown.
 const EDITABLE: { cap: Capability; label: string; hint: string }[] = [
   { cap: "exec", label: "提交命令", hint: "命令审核模式下提交命令、发送 Ctrl-C" },
-  { cap: "interact", label: "交互式输入", hint: "申请交互模式并在其中发送按键" },
+  { cap: "interact", label: "交互模式", hint: "可以申请交互模式：在限定时间内直接向终端发送按键（vim、y/N 确认等），按键不逐条审核；每次进入仍按设置页的规则审批。默认不开通，确实需要时再勾选" },
   { cap: "assist", label: "请求人工协助", hint: "请求人类协助 / 进入敏感模式" },
 ];
 const EXPIRES: [string, string][] = [["0", "不限"], ["1800", "30 分钟"], ["3600", "1 小时"], ["28800", "8 小时"], ["86400", "24 小时"], ["604800", "7 天"]];

@@ -47,9 +47,9 @@ sgsh output                # last part of the scrollback (ANSI stripped)
 sgsh output --follow       # stream; shows [gap] if older output was discarded
 ```
 
-## 3. When a program needs keystrokes (interactive mode)
+## 3. When a program needs keystrokes (interactive mode, avoid it)
 
-Editors, pagers, `y/N` prompts and TUIs cannot be driven with `exec`. Request interactive mode for a bounded time (the human may have to approve):
+Avoid interactive mode. Most prompts can be skipped with non-interactive flags: `apt-get -y`, `--yes`, `git --no-pager`, `DEBIAN_FRONTEND=noninteractive`, `PAGER=cat`, piping `yes |`. Only an editor, a `y/N` prompt you cannot avoid or a TUI justifies it. Interactive mode is a separate permission: your grant needs the `interact` capability, and the human usually has to approve every entry. Request it for a short time with a reason:
 
 ```bash
 sgsh interact --duration 300 --reason "answer the apt prompt"
@@ -58,7 +58,7 @@ sgsh output                      # check what the program shows
 sgsh interact-end                # go back to command mode as soon as you are done
 ```
 
-Keystrokes are not individually reviewed; the human sees everything you type.
+Keystrokes are not individually reviewed; the human sees everything you type. Return to command mode with `sgsh interact-end` as soon as the program is done.
 
 ## 4. Passwords, MFA, human decisions
 
