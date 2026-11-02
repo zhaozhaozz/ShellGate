@@ -321,6 +321,14 @@ func (e *Engine) matchTemp(in Input) *tempRule {
 		if r.Agent != "" && r.Agent != in.AgentName || r.SessionID != "" && r.SessionID != in.SessionID || r.Kind != "" && r.Kind != in.Kind {
 			continue
 		}
+		if r.GrantID != "" && (in.Grant == nil || in.Grant.ID != r.GrantID) {
+			continue
+		}
+		// An exec approval holds only in the directory it was judged in:
+		// the same relative path names another file elsewhere.
+		if r.Kind != model.OpInteract && r.Cwd != in.Cwd {
+			continue
+		}
 		if r.re != nil && !r.re.MatchString(in.Command) || r.Pattern != "" && r.re == nil {
 			continue
 		}

@@ -87,17 +87,27 @@ func TestCwdAndWhitelist(t *testing.T) {
 func TestGrantAndTemporaryApprovals(t *testing.T) {
 	exp := time.Now().Add(time.Hour)
 	temp := []model.Rule{
-		{ID: "r1", Enabled: true, Agent: "a", SessionID: "s", Kind: model.OpExec, Pattern: `^sudo -n true$`, Action: model.ActionAllow, Source: "approval", ExpiresAt: &exp},
-		{ID: "r2", Enabled: true, Agent: "a", SessionID: "s", Kind: model.OpExec, Pattern: `^mkfs\.ext4 /dev/sda$`, Action: model.ActionAllow, Source: "approval", ExpiresAt: &exp},
+		{ID: "r1", Enabled: true, Agent: "a", SessionID: "s", GrantID: "g", Kind: model.OpExec, Cwd: proj, Pattern: `^sudo -n true$`, Action: model.ActionAllow, Source: "approval", ExpiresAt: &exp},
+		{ID: "r2", Enabled: true, Agent: "a", SessionID: "s", Kind: model.OpExec, Cwd: proj, Pattern: `^mkfs\.ext4 /dev/sda$`, Action: model.ActionAllow, Source: "approval", ExpiresAt: &exp},
 	}
 	e := engine(t, model.CommandPolicy{}, temp...)
-	if d := exec(e, "sudo -n true"); d.Action != model.ActionAllow || d.Source != "approval" || d.Category != "ask_privilege" {
+	g := func(in *Input) { in.Grant = &model.Grant{ID: "g"} }
+	if d := exec(e, "sudo -n true", g); d.Action != model.ActionAllow || d.Source != "approval" || d.Category != "ask_privilege" {
 		t.Fatalf("temporary approval: %+v", d)
+	}
+	// The approval is bound to its grant and to the directory it was judged in.
+	if d := exec(e, "sudo -n true", func(in *Input) { in.Grant = &model.Grant{ID: "other"} }); d.Action != model.ActionAsk {
+		t.Fatalf("temporary approval of another grant: %+v", d)
+	}
+	for _, cwd := range []string{"/etc", ""} {
+		if d := exec(e, "sudo -n true", g, func(in *Input) { in.Cwd = cwd }); d.Action != model.ActionAsk {
+			t.Fatalf("temporary approval in cwd %q: %+v", cwd, d)
+		}
 	}
 	if d := exec(e, "sudo -n id"); d.Action != model.ActionAsk {
 		t.Fatalf("temporary approval must be exact: %+v", d)
 	}
-	if d := exec(e, "sudo -n true", func(in *Input) { in.SessionID = "other" }); d.Action != model.ActionAsk {
+	if d := exec(e, "sudo -n true", g, func(in *Input) { in.SessionID = "other" }); d.Action != model.ActionAsk {
 		t.Fatalf("temporary approval is per session: %+v", d)
 	}
 	// Nothing overrides a deny.

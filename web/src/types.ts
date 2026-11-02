@@ -218,7 +218,9 @@ export interface Rule {
   id: string;
   agent?: string;
   session_id?: string;
+  grant_id?: string;
   kind?: OpKind | "";
+  cwd?: string;
   pattern?: string;
   action: Action;
   reason: string;

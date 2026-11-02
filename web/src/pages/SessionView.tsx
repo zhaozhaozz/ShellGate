@@ -259,12 +259,12 @@ function SessionRules({ session, onSession, canInteract, connId, version }: { se
           {rules.map((r) => (
             <div key={r.id} className="temp-rule">
               <div className="mono">{r.kind === "interact" ? "（交互模式申请）" : exactCommand(r.pattern)}</div>
-              <div className="note">{r.expires_at ? remaining(r.expires_at) : "长期"} · <button className="btn link sm" onClick={() => revokeRule(r)}>撤销</button></div>
+              <div className="note">{r.kind !== "interact" && <>在 <span className="mono">{r.cwd || "未知目录"}</span> · </>}{r.expires_at ? remaining(r.expires_at) : "长期"} · <button className="btn link sm" onClick={() => revokeRule(r)}>撤销</button></div>
             </div>
           ))}
         </dd>
       </dl>
-      <p className="note" style={{ margin: 0 }}>策略、白名单和敏感路径{session.connection_id ? `属于连接「${session.connection_name ?? ""}」，同一连接的会话共用` : "由本地临时会话共用"}；临时放行只放行这个会话里同一 Agent 的相同命令。</p>
+      <p className="note" style={{ margin: 0 }}>策略、白名单和敏感路径{session.connection_id ? `属于连接「${session.connection_name ?? ""}」，同一连接的会话共用` : "由本地临时会话共用"}；临时放行只放行这个会话里同一授权在同一目录下提交的相同命令。</p>
     </>
   );
 }

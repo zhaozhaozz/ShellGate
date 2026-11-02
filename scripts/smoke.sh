@@ -78,6 +78,13 @@ check "temp approval creates rule" "$(human "$B/api/policy/rules" | jq "len([r f
 check "temp rule allows same command" "$($S exec 'sudo -n true' >/dev/null 2>&1; echo $?)" 1
 check "temp rule does not cover other command" "$($S exec --wait 1 'sudo -n id' >/dev/null 2>&1; echo $?)" 124
 human -d '{}' "$B/api/ops/$(pending)/cancel" >/dev/null
+check "temp rule records grant and directory" "$(human "$B/api/policy/rules" | jq "(d[0]['cwd'], bool(d[0]['grant_id']))")" "('/tmp', True)"
+$S exec 'cd /' >/dev/null 2>&1
+check "temp rule does not apply in another directory" "$($S exec --wait 1 'sudo -n true' >/dev/null 2>&1; echo $?)" 124
+OP=$(pending)
+$S exec 'cd /tmp' >/dev/null 2>&1
+human -d '{"scope":"once"}' "$B/api/ops/$OP/approve" >/dev/null; sleep 0.5
+check "approved op cancelled when the directory changed" "$($S op "$OP" | jq "(d['state'], d['error'].startswith('目录已从 / 变为 /tmp'))")" "('cancelled', True)"
 
 # --- command policy: whitelist, cd tracking, sensitive files, categories, rule file
 WORK=$PWD/$DIR/work; mkdir -p "$WORK"

@@ -43,7 +43,7 @@ function Row({ op, onChanged }: { op: Op; onChanged: (op: Op) => void }) {
         {op.state === "pending_approval" && (
           <>
             <button className="btn primary" disabled={busy} onClick={() => act("approve", { scope: "once" }, "已批准本次")}>批准</button>
-            {op.kind === "exec" && <button className="btn ghost" disabled={busy} title="批准，并在 30 分钟内放行相同命令；其他时长请在侧栏选择" onClick={() => act("approve", { scope: "temp", duration: 1800 }, "已批准并临时放行 30 分钟")}>放行 30 分钟</button>}
+            {op.kind === "exec" && <button className="btn ghost" disabled={busy} title="批准，并在 30 分钟内放行同一授权在同一目录下的相同命令；其他时长请在侧栏选择" onClick={() => act("approve", { scope: "temp", duration: 1800 }, "已批准并临时放行 30 分钟")}>放行 30 分钟</button>}
             <button className="btn danger" disabled={busy} onClick={() => act("deny", {}, "已拒绝")}>拒绝</button>
           </>
         )}

@@ -101,3 +101,41 @@ func TestDefaultProxy(t *testing.T) {
 		t.Fatal("default should be cleared")
 	}
 }
+
+// TestMigrateRuleColumns upgrades a rules table without grant_id / cwd:
+// old approvals keep working and new ones round-trip both fields.
+func TestMigrateRuleColumns(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []string{"grant_id", "cwd"} {
+		if _, err := st.db.Exec(`ALTER TABLE rules DROP COLUMN ` + c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.db.Exec(`INSERT INTO rules(id,ord,action,source,created_at) VALUES('old',1,'allow','approval',?)`, ts(time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	if st, err = Open(dir); err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	r := model.Rule{ID: "new", Order: 1, Enabled: true, GrantID: "grt_1", Kind: model.OpExec, Cwd: "/srv/app", Action: model.ActionAllow, Source: "approval", CreatedAt: time.Now()}
+	if err := st.PutRule(r); err != nil {
+		t.Fatal(err)
+	}
+	rules, err := st.ListRules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]model.Rule{}
+	for _, x := range rules {
+		got[x.ID] = x
+	}
+	if _, ok := got["old"]; !ok || got["new"].GrantID != "grt_1" || got["new"].Cwd != "/srv/app" {
+		t.Fatalf("rules after migration: %+v", rules)
+	}
+}

@@ -55,7 +55,8 @@ type ApproveInput struct {
 }
 
 // Approve executes the pending op as recorded. scope=temp additionally adds an
-// allow rule for this exact command, agent and session for a limited time.
+// allow rule for this exact command, grant, session and directory for a
+// limited time.
 func (s *Service) Approve(opID string, in ApproveInput) (model.Op, error) {
 	sess, op, err := s.findOp(opID)
 	if err != nil {
@@ -67,12 +68,15 @@ func (s *Service) Approve(opID string, in ApproveInput) (model.Op, error) {
 		}
 		exp := time.Now().Add(time.Duration(in.Duration) * time.Second)
 		pattern := "^" + regexp.QuoteMeta(op.Command) + "$"
+		cwd := ""
 		if op.Kind == model.OpInteract {
 			pattern = ""
+		} else if op.Decision != nil {
+			cwd = op.Decision.Cwd
 		}
 		r := model.Rule{
-			ID: secret.RandomID("rule_"), Order: 1, Enabled: true, Agent: op.AgentName, SessionID: op.SessionID, Kind: op.Kind,
-			Pattern: pattern, Action: model.ActionAllow, Reason: fmt.Sprintf("临时放行（批准 %s）", op.ID), ExpiresAt: &exp, Source: "approval", CreatedAt: time.Now(),
+			ID: secret.RandomID("rule_"), Order: 1, Enabled: true, Agent: op.AgentName, SessionID: op.SessionID, GrantID: op.GrantID,
+			Kind: op.Kind, Cwd: cwd, Pattern: pattern, Action: model.ActionAllow, Reason: fmt.Sprintf("临时放行（批准 %s）", op.ID), ExpiresAt: &exp, Source: "approval", CreatedAt: time.Now(),
 		}
 		if err := s.store.PutRule(r); err != nil {
 			return model.Op{}, err

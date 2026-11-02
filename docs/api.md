@@ -137,7 +137,8 @@ Client → server:
 - `GET /api/approvals` → `Op[]` all ops in `pending_approval` or `waiting_human` across sessions (for badges/inbox)
 - `GET /api/ops/{id}` → `Op` ; `GET /api/ops/{id}/output?strip=1` → `{"data","truncated"}`
 - `POST /api/ops/{id}/approve` `{"scope":"once"}` or `{"scope":"temp","duration":1800}` → `Op`
-  - `once`: only this record executes. `temp`: also creates an `approval`-sourced allow rule bound to this agent, session, kind and the exact command text, expiring after `duration` seconds.
+  - `once`: only this record executes. `temp`: also creates an `approval`-sourced allow rule bound to this agent, grant, session, kind, the exact command text and (for exec) the directory the op was judged in (`decision.cwd`, "" = unknown), expiring after `duration` seconds.
+  - An exec op judged in a known directory only runs there: if the shell's reported directory differs when the op reaches the front of the queue (a `cd` ran while it waited for approval or behind other ops), the op is cancelled with an error asking to resubmit, never re-judged. While the directory is unknown (a typed line has not returned to the prompt) it waits.
 - `POST /api/ops/{id}/deny` `{"reason"?}` → `Op`
 - `POST /api/ops/{id}/cancel` → `Op` (queued / pending / waiting_human)
 - `POST /api/ops/{id}/resolve` `{"note"?}` → `Op` (assist request done; the agent is told "human interaction completed"; if the assist asked for sensitive mode, this also turns it off)
@@ -166,7 +167,7 @@ There is a global policy and, optionally, one per connection (`adhoc` for ad-hoc
 - `GET /api/policy/connections/{id}` → `ConnectionPolicy` `{connection_id, writable_dirs, sensitive_paths, start_dir?, home?, command_policy?: {rule_file?, categories?}, updated_at?}` for a connection id, or `adhoc` for ad-hoc local shells. `start_dir` / `home` are what the last shell of that connection reported.
 - `PUT /api/policy/connections/{id}` `{writable_dirs, sensitive_paths}` → `ConnectionPolicy` (the connection's own command policy, if any, is kept). Directories must be absolute or start with `~/` (expanded with the session's HOME); sensitive paths are prefixes or globs (`~/.aws/`, `*.key`); duplicates are dropped.
 - `POST /api/policy/test` `{command, connection_id?, cwd?, home?, kind?, agent?}` → `{decision: Decision, result?: {effect, action, rule_id?, reason, risk_score, tags, steps: [{command, rule_id, mode, action, effect, reason, partial}], operations: [{type, target, paths: [{raw, absolute, scope, writable, sensitive}]}]}, env: {cwd, home, writable_dirs, sensitive_paths}, own_policy}` — dry run as an agent submission on a session of that connection starting in `cwd` (empty = unknown); `own_policy` tells whether the connection's own policy (rather than the global one) judged it.
-- `GET /api/policy/rules` → temporary approvals (`Rule[]`: agent, session, kind, anchored `pattern` of the exact command, `expires_at`); `DELETE /api/policy/rules/{id}` revokes one.
+- `GET /api/policy/rules` → temporary approvals (`Rule[]`: agent, `grant_id`, session, kind, `cwd`, anchored `pattern` of the exact command, `expires_at`); `DELETE /api/policy/rules/{id}` revokes one.
 - `GET /api/settings` → `Settings` `{default_interact_action, max_interactive_seconds, audit_retention_days, output_buffer_bytes, op_output_max_bytes}` ; `PUT /api/settings` → `Settings`
 
 `Decision` (on every `Op`): `{action, reason, source: "policy" | "default" | "grant" | "approval", rule_id?, category?, cwd?}` — `category` is the shell-policy action that decided (e.g. `ask_privilege`, `default`), `cwd` the directory relative paths were resolved against (absent when unknown).

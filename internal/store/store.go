@@ -57,7 +57,8 @@ CREATE TABLE IF NOT EXISTS grants (
 CREATE INDEX IF NOT EXISTS grants_session ON grants(session_id);
 CREATE TABLE IF NOT EXISTS rules (
   id TEXT PRIMARY KEY, ord INTEGER NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, agent TEXT NOT NULL DEFAULT '',
-  session_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT '', pattern TEXT NOT NULL DEFAULT '',
+  session_id TEXT NOT NULL DEFAULT '', grant_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT '',
+  cwd TEXT NOT NULL DEFAULT '', pattern TEXT NOT NULL DEFAULT '',
   action TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', expires_at TEXT, source TEXT NOT NULL DEFAULT 'policy',
   created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS proxies (
@@ -86,7 +87,22 @@ CREATE INDEX IF NOT EXISTS audit_session ON audit(session_id, ts);
 	if err != nil {
 		return err
 	}
+	for _, c := range [][2]string{{"grant_id", "TEXT NOT NULL DEFAULT ''"}, {"cwd", "TEXT NOT NULL DEFAULT ''"}} {
+		if err := s.addColumn("rules", c[0], c[1]); err != nil {
+			return err
+		}
+	}
 	return s.migrateConnectionProxies()
+}
+
+// addColumn adds a column that an earlier version's table lacks.
+func (s *Store) addColumn(table, col, decl string) error {
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name=?`, table, col).Scan(&n); err != nil || n > 0 {
+		return err
+	}
+	_, err := s.db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + col + ` ` + decl)
+	return err
 }
 
 // migrateConnectionProxies turns the per-connection proxy URLs of an earlier
@@ -668,13 +684,13 @@ func (s *Store) DeleteGrant(id string) error {
 
 // ---- rules ----
 
-const ruleCols = `id,ord,enabled,agent,session_id,kind,pattern,action,reason,expires_at,source,created_at`
+const ruleCols = `id,ord,enabled,agent,session_id,grant_id,kind,cwd,pattern,action,reason,expires_at,source,created_at`
 
 func scanRule(r scanner) (model.Rule, error) {
 	var x model.Rule
 	var expires sql.NullString
 	var created string
-	if err := r.Scan(&x.ID, &x.Order, &x.Enabled, &x.Agent, &x.SessionID, &x.Kind, &x.Pattern, &x.Action, &x.Reason, &expires, &x.Source, &created); err != nil {
+	if err := r.Scan(&x.ID, &x.Order, &x.Enabled, &x.Agent, &x.SessionID, &x.GrantID, &x.Kind, &x.Cwd, &x.Pattern, &x.Action, &x.Reason, &expires, &x.Source, &created); err != nil {
 		return x, err
 	}
 	x.ExpiresAt = parseTS(expires)
@@ -708,10 +724,10 @@ func (s *Store) GetRule(id string) (model.Rule, error) {
 }
 
 func (s *Store) PutRule(x model.Rule) error {
-	_, err := s.db.Exec(`INSERT INTO rules(`+ruleCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+	_, err := s.db.Exec(`INSERT INTO rules(`+ruleCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET ord=excluded.ord, enabled=excluded.enabled, agent=excluded.agent, session_id=excluded.session_id,
-		kind=excluded.kind, pattern=excluded.pattern, action=excluded.action, reason=excluded.reason, expires_at=excluded.expires_at, source=excluded.source`,
-		x.ID, x.Order, x.Enabled, x.Agent, x.SessionID, x.Kind, x.Pattern, x.Action, x.Reason, tsp(x.ExpiresAt), x.Source, ts(x.CreatedAt))
+		grant_id=excluded.grant_id, kind=excluded.kind, cwd=excluded.cwd, pattern=excluded.pattern, action=excluded.action, reason=excluded.reason, expires_at=excluded.expires_at, source=excluded.source`,
+		x.ID, x.Order, x.Enabled, x.Agent, x.SessionID, x.GrantID, x.Kind, x.Cwd, x.Pattern, x.Action, x.Reason, tsp(x.ExpiresAt), x.Source, ts(x.CreatedAt))
 	return err
 }
 

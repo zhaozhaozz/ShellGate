@@ -266,11 +266,11 @@ function TempRules() {
     try { await del(`/api/policy/rules/${encodeURIComponent(r.id)}`); toast("已撤销临时放行"); load(); } catch (e) { toast(errMsg(e), "err"); }
   };
   const now = Date.now();
-  if (rules.length === 0) return <Empty title="没有临时放行">审批时选「批准并临时放行」，会在一段时间内自动放行同一 Agent 在同一会话里提交的完全相同的命令；命令策略的拒绝不受影响。</Empty>;
+  if (rules.length === 0) return <Empty title="没有临时放行">审批时选「批准并临时放行」，会在一段时间内自动放行同一授权在同一会话、同一目录下提交的完全相同的命令；命令策略的拒绝不受影响。</Empty>;
   return (
     <div className="tbl-wrap section">
       <table>
-        <thead><tr><th>Agent</th><th>会话</th><th>命令</th><th>到期</th><th></th></tr></thead>
+        <thead><tr><th>Agent</th><th>会话</th><th>目录</th><th>命令</th><th>到期</th><th></th></tr></thead>
         <tbody>
           {rules.map((r) => {
             const expired = !!r.expires_at && new Date(r.expires_at).getTime() < now;
@@ -278,6 +278,7 @@ function TempRules() {
               <tr key={r.id} className={expired ? "dim" : ""}>
                 <td className="mono">{r.agent || "*"}</td>
                 <td>{r.session_id ? (sessions.find((s) => s.id === r.session_id)?.name ?? r.session_id) : "*"}</td>
+                <td className="mono">{r.kind === "interact" ? "-" : r.cwd || "未知"}</td>
                 <td className="mono pattern">{r.kind === "interact" ? "（交互模式申请）" : exactCommand(r.pattern)}</td>
                 <td>{r.expires_at ? fmtTime(r.expires_at) : "-"}{expired && <> <Badge tone="grey">已过期</Badge></>}</td>
                 <td className="actions"><button className="btn sm danger" onClick={() => remove(r)}>撤销</button></td>

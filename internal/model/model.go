@@ -287,12 +287,19 @@ func (g *Grant) Has(c Capability) bool {
 // matches the exact command (Pattern is an anchored RE2 regexp; empty for an
 // interact request) of one agent in one session until it expires.
 type Rule struct {
-	ID        string     `json:"id"`
-	Order     int        `json:"order"`
-	Enabled   bool       `json:"enabled"`
-	Agent     string     `json:"agent,omitempty"`
-	SessionID string     `json:"session_id,omitempty"`
-	Kind      OpKind     `json:"kind,omitempty"`
+	ID        string `json:"id"`
+	Order     int    `json:"order"`
+	Enabled   bool   `json:"enabled"`
+	Agent     string `json:"agent,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
+	// GrantID binds the approval to the grant that submitted the op; empty
+	// only for rules created before it was recorded.
+	GrantID string `json:"grant_id,omitempty"`
+	Kind    OpKind `json:"kind,omitempty"`
+	// Cwd is the directory the approved exec op was judged in ("" = unknown).
+	// An exec approval only applies to the same command judged in the same
+	// directory, because relative paths name different files elsewhere.
+	Cwd       string     `json:"cwd,omitempty"`
 	Pattern   string     `json:"pattern,omitempty"`
 	Action    Action     `json:"action"`
 	Reason    string     `json:"reason"`

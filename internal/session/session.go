@@ -864,6 +864,23 @@ func (s *Session) dispatchLocked() {
 		return
 	}
 	x := s.queue[0]
+	if x.Decision != nil && x.Decision.Cwd != "" {
+		// The op was judged in Decision.Cwd. Until the prompt reports where
+		// the shell is (a typed line may still be running), wait; if it is
+		// elsewhere now (a cd ran while the op waited for approval or
+		// behind other ops), the judgment no longer holds: cancel it rather
+		// than re-judge or run it, and let the agent submit it again.
+		if !s.cwdKnown {
+			return
+		}
+		if s.cwd != x.Decision.Cwd {
+			s.queue = s.queue[1:]
+			s.abandonLocked(x, model.OpCancelled, fmt.Sprintf("目录已从 %s 变为 %s，原审核结果不再适用，请重新提交", x.Decision.Cwd, s.cwd))
+			s.changed()
+			s.dispatchLocked()
+			return
+		}
+	}
 	s.queue = s.queue[1:]
 	now := time.Now()
 	x.StartedAt = &now
@@ -919,7 +936,8 @@ func (s *Session) Approve(id string) (model.Op, error) {
 		return x.Op, ErrOpNotPending
 	}
 	if x.Decision != nil {
-		x.Decision = &model.Decision{Action: model.ActionAllow, RuleID: x.Decision.RuleID, Reason: "人工批准：" + x.Decision.Reason, Source: "approval"}
+		x.Decision = &model.Decision{Action: model.ActionAllow, RuleID: x.Decision.RuleID, Reason: "人工批准：" + x.Decision.Reason, Source: "approval",
+			Category: x.Decision.Category, Cwd: x.Decision.Cwd}
 	}
 	s.audit("op.approve", "human", x.ID, map[string]any{"kind": x.Kind, "command": x.Command})
 	if s.state != model.SessionRunning || s.controller != model.ControlAgent || s.sensitive {

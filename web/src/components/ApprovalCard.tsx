@@ -49,7 +49,7 @@ export function ApprovalCard({ op, sessionName, showSession, onChanged }: { op: 
             <button className="btn sm primary" disabled={busy} onClick={() => act("approve", { scope: "once" }, "已批准本次")}>批准本次</button>
             {op.kind === "exec" && (
               <span className="inline">
-                <button className="btn sm" disabled={busy} onClick={() => act("approve", { scope: "temp", duration: Number(tempDur) }, "已批准并临时放行相同命令")}>批准并临时放行</button>
+                <button className="btn sm" disabled={busy} title="有效期内，同一授权在同一会话、同一目录下提交完全相同的命令时自动放行" onClick={() => act("approve", { scope: "temp", duration: Number(tempDur) }, "已批准并临时放行相同命令")}>批准并临时放行</button>
                 <select value={tempDur} onChange={(e) => setTempDur(e.target.value)} disabled={busy}>
                   {TEMP_DURATIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                 </select>
