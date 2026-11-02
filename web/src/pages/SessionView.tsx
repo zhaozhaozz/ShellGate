@@ -16,7 +16,13 @@ import { useEvents } from "../events";
 import type { ConnectionPolicy, Connection, ConnectResult, Credential, Grant, GrantCreated, Op, Session } from "../types";
 import { errMsg } from "../util";
 
-const INTEGRATION_LABEL: Record<string, string> = { pending: "检测集成中", prompt: "Shell 集成", suffix: "后缀标记" };
+// How command completion is detected. The prompt hook is the normal case and
+// is not shown; the other two are worth a hint.
+const INTEGRATION_LABEL: Record<string, string> = { pending: "正在检测 Shell 集成", suffix: "完成检测：后缀标记" };
+const INTEGRATION_HINT: Record<string, string> = {
+  pending: "刚启动的 Shell 还没报告提示符；在此之前 Agent 命令的完成时间和当前目录可能不准。",
+  suffix: "这个 Shell 没有装上提示符钩子，命令完成靠在命令后追加标记判断；当前目录未知，相对路径按白名单外处理。",
+};
 
 export function SessionView() {
   const { id = "" } = useParams();
@@ -102,11 +108,12 @@ export function SessionView() {
             : <h1 onClick={() => setEditName(session?.name ?? "")} title="点击重命名">{session?.name ?? id}</h1>}
           <span className="mono note">{session?.target}</span>
           {session && <SessionStateBadge state={session.state} />}
-          {session && <Badge tone={session.integration === "pending" ? "amber" : "grey"} title="命令完成检测方式">{INTEGRATION_LABEL[session.integration] ?? session.integration}</Badge>}
-          {session && session.state === "running" && <span className="note">{session.cols}×{session.rows}</span>}
+          {session && INTEGRATION_LABEL[session.integration] && (session.state === "running" || session.state === "starting") && (
+            <Badge tone="amber" title={INTEGRATION_HINT[session.integration]}>{INTEGRATION_LABEL[session.integration]}</Badge>
+          )}
         </div>
         <div className="actions">
-          {(pending.length > 0) && <Badge tone="amber">{pending.length} 项待处理</Badge>}
+          {!panel && pending.length > 0 && <Badge tone="amber">{pending.length} 项待处理</Badge>}
           <button className="btn sm" onClick={() => setPanel((p) => !p)}>{panel ? "隐藏面板" : "显示面板"}</button>
         </div>
       </div>
@@ -125,6 +132,26 @@ export function SessionView() {
         <Terminal sessionId={id} session={session} onSession={setSession} onOp={upsertOp} onNotice={onNotice} onTakeControl={take} pending={pending} />
         {panel && (
           <aside className="side">
+            {/* Requests waiting for the human come first, and only when there are any. */}
+            {pending.length > 0 && (
+              <div className="panel">
+                <div className="panel-head"><h2>待处理</h2><Badge tone="amber">{pending.length}</Badge></div>
+                <div className="panel-body">
+                  {pending.map((op) => <ApprovalCard key={op.id} op={op} onChanged={upsertOp} />)}
+                </div>
+              </div>
+            )}
+            <div className="panel">
+              <div className="panel-head"><h2>共享授权</h2><button className="btn sm primary" onClick={createGrant} disabled={creating || !session || session.state === "terminated"}>{creating ? "创建中…" : "创建授权"}</button></div>
+              <div className="panel-body">
+                {grants.length === 0 ? <div className="note">还没有把这个会话共享给 Agent。点击「创建授权」立即生成令牌；能力、审批和有效期可以随后在这里修改。</div>
+                  : (showEndedGrants ? grants : activeGrants).map((g) => (
+                    <GrantEditor key={g.id} grant={g} compact onChanged={() => { loadGrants(); loadSession(); }} onRevoke={revoke} onDelete={removeGrant} />
+                  ))}
+                {activeGrants.length === 0 && grants.length > 0 && !showEndedGrants && <div className="note">没有生效中的授权。</div>}
+                {grants.length > activeGrants.length && <button className="btn link sm" onClick={() => setShowEndedGrants(!showEndedGrants)}>{showEndedGrants ? "只看有效的" : `显示 ${grants.length - activeGrants.length} 条已失效的授权`}</button>}
+              </div>
+            </div>
             {session && (
               <div className="panel">
                 <div className="panel-head"><h2>控制</h2></div>
@@ -141,23 +168,6 @@ export function SessionView() {
                 </div>
               </div>
             )}
-            <div className="panel">
-              <div className="panel-head"><h2>待处理</h2>{pending.length > 0 && <Badge tone="amber">{pending.length}</Badge>}</div>
-              <div className="panel-body">
-                {pending.length === 0 ? <div className="note">没有等待你处理的请求。</div> : pending.map((op) => <ApprovalCard key={op.id} op={op} onChanged={upsertOp} />)}
-              </div>
-            </div>
-            <div className="panel">
-              <div className="panel-head"><h2>共享授权</h2><button className="btn sm primary" onClick={createGrant} disabled={creating || !session || session.state === "terminated"}>{creating ? "创建中…" : "创建授权"}</button></div>
-              <div className="panel-body">
-                {grants.length === 0 ? <div className="note">还没有把这个会话共享给 Agent。点击「创建授权」立即生成令牌；能力、审批和有效期可以随后在这里修改。</div>
-                  : (showEndedGrants ? grants : activeGrants).map((g) => (
-                    <GrantEditor key={g.id} grant={g} compact onChanged={() => { loadGrants(); loadSession(); }} onRevoke={revoke} onDelete={removeGrant} />
-                  ))}
-                {activeGrants.length === 0 && grants.length > 0 && !showEndedGrants && <div className="note">没有生效中的授权。</div>}
-                {grants.length > activeGrants.length && <button className="btn link sm" onClick={() => setShowEndedGrants(!showEndedGrants)}>{showEndedGrants ? "只看有效的" : `显示 ${grants.length - activeGrants.length} 条已失效的授权`}</button>}
-              </div>
-            </div>
             <div className="panel">
               <div className="panel-head"><h2>操作记录</h2><span className="note">{ops.length} 条</span></div>
               <div className="panel-body">

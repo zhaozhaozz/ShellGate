@@ -300,6 +300,7 @@ td.pattern { max-width: 280px; overflow-wrap: anywhere; }
 .control-state { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
 .control-group { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; padding-top: 10px; border-top: 1px solid var(--line-2); }
 .control-group h3 { margin: 0; }
+.control-group:first-child { border-top: 0; padding-top: 0; }
 .control-group .hint { font-size: 12px; color: var(--muted); }
 .control-group.stops .inline { gap: 6px; }
 

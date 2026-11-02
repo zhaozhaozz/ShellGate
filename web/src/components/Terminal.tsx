@@ -5,6 +5,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { wsUrl } from "../api";
 import type { Op, Session } from "../types";
+import { remaining } from "../util";
 import { InlineApprovals } from "./InlineApprovals";
 
 type ServerMsg =
@@ -225,16 +226,9 @@ export function Terminal({ sessionId, session, pending, onSession, onOp, onNotic
   useEffect(() => { pendingRef.current = pending; placeRef.current(); }, [pending]);
 
   const s = session;
-  const stripClass = !s ? "" : s.sensitive ? "sensitive" : s.controller === "agent" ? "agent" : "human";
   return (
     <div className="term-wrap">
-      <div className={`term-strip ${stripClass}`}>
-        <span>控制权：<b>{!s ? "-" : s.controller === "human" ? "人类" : "Agent"}</b></span>
-        <span>模式：<b>{!s ? "-" : s.mode === "interactive" ? "授权交互" : "命令审核"}</b></span>
-        <span>敏感模式：<b>{s?.sensitive ? "开启（不记录、不转发给 Agent）" : "关闭"}</b></span>
-        <span>{s?.busy ? <b>前台命令执行中{s.running_op ? `（${s.running_op}）` : ""}</b> : "空闲"}</span>
-        <span className="right">{connected ? <b className="ok">● 已连接</b> : <b className="off">○ 连接中…</b>}</span>
-      </div>
+      <StatusStrip s={s} connected={connected} />
       <div className="term-host" onClick={() => termRef.current?.focus()}><div className="term-box" ref={hostRef} /></div>
       {decoEl && pending.length > 0 && createPortal(<InlineApprovals ops={pending} onChanged={onOp} />, decoEl)}
       {blockedHint && (
@@ -243,6 +237,30 @@ export function Terminal({ sessionId, session, pending, onSession, onOp, onNotic
           {s?.controller === "agent" && s.state === "running" && <button className="btn sm" onClick={() => { setBlockedHint(null); onTakeControl(); }}>接管</button>}
         </div>
       )}
+    </div>
+  );
+}
+
+// StatusStrip is the one place the session's live state is shown: who holds
+// input, the mode (with the interactive time left), sensitive mode, the
+// foreground command and queue, and the browser's own connection. It ticks
+// on its own so the countdown does not re-render the terminal.
+function StatusStrip({ s, connected }: { s: Session | null; connected: boolean }) {
+  const [, tick] = useState(0);
+  const counting = s?.mode === "interactive" && !!s.interactive_until;
+  useEffect(() => {
+    if (!counting) return;
+    const t = setInterval(() => tick((x) => x + 1), 1000);
+    return () => clearInterval(t);
+  }, [counting]);
+  const cls = !s ? "" : s.sensitive ? "sensitive" : s.controller === "agent" ? "agent" : "human";
+  return (
+    <div className={`term-strip ${cls}`}>
+      <span>控制权：<b>{!s ? "-" : s.controller === "human" ? "人类" : "Agent"}</b></span>
+      <span>模式：<b>{!s ? "-" : s.mode === "interactive" ? "授权交互" : "命令审核"}</b>{counting && <>（{remaining(s!.interactive_until)}）</>}</span>
+      <span>敏感模式：<b>{s?.sensitive ? "开启（不记录、不转发给 Agent）" : "关闭"}</b></span>
+      <span>{s?.busy ? <b>前台命令执行中{s.running_op ? `（${s.running_op}）` : ""}</b> : "空闲"}{s && s.queued_ops > 0 && <>，排队 <b>{s.queued_ops}</b></>}</span>
+      <span className="right">{connected ? <b className="ok">● 已连接</b> : <b className="off">○ 连接中…</b>}</span>
     </div>
   );
 }

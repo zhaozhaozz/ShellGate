@@ -1,21 +1,20 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { post } from "../api";
 import type { Session } from "../types";
-import { errMsg, remaining } from "../util";
-import { Badge, ControllerBadge, ModeBadge } from "./Bits";
+import { errMsg } from "../util";
 import { useToast } from "./Toast";
 
 const INTERACT_MINUTES = [["5", "5 分钟"], ["15", "15 分钟"], ["60", "1 小时"]] as const;
 
 // ControlPanel holds the human-side controls. Three stop-like actions are kept
 // visibly separate on purpose: pausing the agent (take control), interrupting
-// the foreground program (Ctrl-C) and terminating the whole session.
+// the foreground program (Ctrl-C) and terminating the whole session. The live
+// state itself (controller, mode, sensitive, busy) is shown once, in the
+// status strip above the terminal, so this panel only holds the actions.
 export function ControlPanel({ session, onSession, onReconnect, onTerminate }: { session: Session; onSession: (s: Session) => void; onReconnect: () => void; onTerminate: () => void }) {
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const [mins, setMins] = useState("15");
-  const [, tick] = useState(0);
-  useEffect(() => { const t = setInterval(() => tick((x) => x + 1), 1000); return () => clearInterval(t); }, []);
 
   const call = async (path: string, body?: unknown, okMsg?: string) => {
     setBusy(true);
@@ -30,17 +29,6 @@ export function ControlPanel({ session, onSession, onReconnect, onTerminate }: {
   const human = session.controller === "human";
   return (
     <div className="control">
-      <div className="control-state">
-        <ControllerBadge controller={session.controller} big />
-        <div className="chips">
-          <ModeBadge mode={session.mode} />
-          {session.mode === "interactive" && session.interactive_until && <Badge tone="teal">{remaining(session.interactive_until)}</Badge>}
-          {session.sensitive && <Badge tone="red">敏感模式</Badge>}
-          {session.busy ? <Badge tone="amber">前台执行中</Badge> : <Badge tone="grey">空闲</Badge>}
-          {session.queued_ops > 0 && <Badge tone="amber">排队 {session.queued_ops}</Badge>}
-        </div>
-      </div>
-
       <div className="control-group">
         <h3>输入控制权</h3>
         {human
@@ -81,7 +69,7 @@ export function ControlPanel({ session, onSession, onReconnect, onTerminate }: {
         </div>
         <span className="hint">中断只影响当前前台程序；终止会结束整个 Shell，授权随之失效。</span>
       </div>
-      {session.error && <div className="err">{session.error}</div>}
+      {session.error && session.state !== "disconnected" && <div className="err">{session.error}</div>}
     </div>
   );
 }
