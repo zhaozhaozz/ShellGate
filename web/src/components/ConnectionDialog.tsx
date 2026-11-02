@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { Link } from "react-router-dom";
 import { ApiError, get, post, put } from "../api";
 import { ConnectionPolicyEditor, useConnectionPolicy } from "./ConnectionPolicyEditor";
@@ -49,6 +49,9 @@ export function ConnectionDialog({ conn, copyFrom, title: titleOverride, onClose
   const [clearCred, setClearCred] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+  // The save button sits outside the form and targets it by id; the id must
+  // be unique because a "new jump" dialog can be open on top of this one.
+  const formId = `conn-form-${useId()}`;
   // Command policy of this connection (whitelist, sensitive paths); a new
   // connection or a copy starts from the source's lists and is saved after it.
   const policy = useConnectionPolicy(conn?.id ?? copyFrom?.id ?? null);
@@ -200,9 +203,9 @@ export function ConnectionDialog({ conn, copyFrom, title: titleOverride, onClose
     <>
       <Modal title={title} onClose={onClose} foot={<>
         <button className="btn" onClick={onClose}>取消</button>
-        <button className="btn primary" type="submit" form="conn-form" disabled={busy || !name.trim() || (kind === "ssh" && (!host.trim() || !user.trim()))}>{busy ? "保存中…" : "保存"}</button>
+        <button className="btn primary" type="submit" form={formId} disabled={busy || !name.trim() || (kind === "ssh" && (!host.trim() || !user.trim()))}>{busy ? "保存中…" : "保存"}</button>
       </>}>
-        <form id="conn-form" onSubmit={submit}>
+        <form id={formId} onSubmit={submit}>
           {synced && <div className="field"><span className="hint">目标信息来自 ssh_config，自动同步；这里只能保存或清除凭据。</span></div>}
           {copyFrom && <div className="field"><span className="hint">已按「{copyFrom.name}」预填，修改后保存为一个新的连接{copyFrom.ssh?.alias ? "（不再与 ssh_config 绑定）" : ""}。</span></div>}
           {copyFrom?.has_credential && kind === "ssh" && (
