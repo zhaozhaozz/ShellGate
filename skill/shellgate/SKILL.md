@@ -11,7 +11,7 @@ ShellGate gives you **one** real shell session that a human is watching live in 
 
 A ticket looks like:
 
-> 请通过 ShellGate 操作共享终端会话「dev-box」（alice@10.0.0.5:22）。允许：观察输出、提交命令、请求人工协助。有效期至 …
+> 请通过 ShellGate 操作共享终端会话「dev-box」（alice@hidden-host（非真实地址：目标地址、跳板和代理不对 Agent 公开））。允许：观察输出、提交命令、请求人工协助。有效期至 …
 > sgsh connect http://host:8080 sg_XXXX
 
 ```bash
@@ -19,7 +19,7 @@ sgsh connect http://host:8080 sg_XXXX     # saves ~/.config/sgsh/credentials.jso
 sgsh me                                   # your grant: capabilities, expiry; session: state, controller, mode
 ```
 
-`controller` tells you who owns input (`human` / `agent`); `mode` is `command` or `interactive`; `busy` means a foreground command has not returned to the prompt yet. Your capabilities and expiry can be changed by the human at any time; a `capability_missing` or `grant_expired` error means the grant was adjusted, not that the server is broken.
+For SSH sessions the target is deliberately not disclosed (`hidden-host` is not a real address); work inside the shared shell and do not try to connect to the host yourself. `controller` tells you who owns input (`human` / `agent`); `mode` is `command` or `interactive`; `busy` means a foreground command has not returned to the prompt yet. Your capabilities and expiry can be changed by the human at any time; a `capability_missing` or `grant_expired` error means the grant was adjusted, not that the server is broken.
 
 ## 2. Run commands (command mode)
 

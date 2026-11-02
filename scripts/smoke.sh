@@ -183,7 +183,11 @@ if command -v sshd >/dev/null || [ -x /usr/sbin/sshd ]; then
   check "failed connect keeps its log with the error" "$(human "$B/api/connect-attempts/$BATT/log" | jq "(d['done'], 'refused' in d.get('error','') or 'dial' in d.get('error',''), any('TCP 连接失败' in l for l in d['lines']))")" "(True, True, True)"
   sleep 3
   check "ssh session shell integration" "$(human "$B/api/sessions/$USID" | jq "d['integration']")" prompt
-  UTOK=$(human -d "{\"session_id\":\"$USID\",\"agent_name\":\"up-agent\",\"capabilities\":[\"observe\",\"exec\"],\"expires_in\":600}" "$B/api/grants" | jq "d['token']")
+  UG=$(human -d "{\"session_id\":\"$USID\",\"agent_name\":\"up-agent\",\"capabilities\":[\"observe\",\"exec\"],\"expires_in\":600}" "$B/api/grants")
+  UTOK=$(echo "$UG" | jq "d['token']")
+  # The ShellGate URL in the ticket is 127.0.0.1 too; the upstream is 127.0.0.1:$UPPORT.
+  check "agent ticket hides the upstream address" "$(echo "$UG" | jq "(':$UPPORT' in d['ticket'] + d['notes']['cli'] + d['notes']['mcp'], 'hidden-host' in d['ticket'])")" "(False, True)"
+  check "agent session view hides the upstream address" "$(curl -s -H "Authorization: Bearer $UTOK" "$B/api/agent/me" | jq "('127.0.0.1' in d['session']['target'], 'hidden-host' in d['session']['target'])")" "(False, True)"
   human -d '{"action":"release"}' "$B/api/sessions/$USID/control" >/dev/null
   check "agent exec over upstream ssh" "$(SHELLGATE_URL=$B SHELLGATE_TOKEN=$UTOK $S exec 'echo $SSH_CONNECTION | cut -d" " -f4' 2>/dev/null)" "$UPPORT"
   check "known host reopens without challenge" "$(human -d '{"name":"up2"}' "$B/api/connections/$CID/sessions" | jq "bool(d.get('session')) and not d.get('challenge')")" True

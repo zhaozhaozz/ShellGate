@@ -32,6 +32,32 @@ func (s *Service) agentSession(p Principal, sessionID string, cap model.Capabili
 	return sess, nil
 }
 
+// hiddenHost replaces the upstream address in everything agents receive.
+const hiddenHost = "hidden-host"
+
+// HiddenTarget is the label agents get instead of an SSH session's real
+// target: it names the login user and says plainly the address is not real.
+func HiddenTarget(user string) string {
+	if user == "" {
+		return hiddenHost + "（非真实地址：目标地址、跳板和代理不对 Agent 公开）"
+	}
+	return user + "@" + hiddenHost + "（非真实地址：目标地址、跳板和代理不对 Agent 公开）"
+}
+
+// agentView is a session as agents see it. For SSH sessions the target
+// (host, port, jump hosts, proxy) is replaced by HiddenTarget, and the last
+// disconnect reason, which quotes addresses, by a generic one.
+func agentView(v model.Session) model.Session {
+	if v.Kind != model.KindSSH {
+		return v
+	}
+	v.Target = HiddenTarget(v.ShellUser)
+	if v.Error != "" {
+		v.Error = "上游 SSH 连接已断开（具体原因含真实地址，只对人可见）"
+	}
+	return v
+}
+
 type MeResult struct {
 	Grant      model.Grant   `json:"grant"`
 	Session    model.Session `json:"session"`
@@ -44,7 +70,7 @@ func (s *Service) AgentMe(p Principal) (MeResult, error) {
 	if err != nil {
 		return MeResult{}, err
 	}
-	return MeResult{Grant: *p.Grant, Session: sess.View(), ServerTime: time.Now(), Offset: sess.Ring().Total()}, nil
+	return MeResult{Grant: *p.Grant, Session: agentView(sess.View()), ServerTime: time.Now(), Offset: sess.Ring().Total()}, nil
 }
 
 func (s *Service) AgentSession(p Principal, id string) (model.Session, error) {
@@ -52,7 +78,7 @@ func (s *Service) AgentSession(p Principal, id string) (model.Session, error) {
 	if err != nil {
 		return model.Session{}, err
 	}
-	return sess.View(), nil
+	return agentView(sess.View()), nil
 }
 
 type OutputResult struct {
@@ -314,7 +340,7 @@ func (s *Service) AgentEndInteract(p Principal, id string) (model.Session, error
 	if sess.View().Mode == model.ModeInteractive {
 		sess.SetMode(model.ModeCommand, 0, p.Label())
 	}
-	return sess.View(), nil
+	return agentView(sess.View()), nil
 }
 
 func (s *Service) AgentInput(p Principal, id string, data []byte) error {

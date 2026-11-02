@@ -324,7 +324,8 @@ func (s *Service) ticket(g model.Grant, v model.Session, token string) GrantResu
 	}
 	mcpJSON, _ := json.MarshalIndent(mcp, "", "  ")
 
-	intro := fmt.Sprintf("请通过 ShellGate 操作共享终端会话「%s」（%s）。允许：%s。%s%s。", v.Name, v.Target, strings.Join(caps, "、"), approval, validity)
+	// The ticket goes to the agent: SSH targets are described, not disclosed.
+	intro := fmt.Sprintf("请通过 ShellGate 操作共享终端会话「%s」（%s）。允许：%s。%s%s。", v.Name, agentView(v).Target, strings.Join(caps, "、"), approval, validity)
 	rules := "说明：命令会经过规则审核，可能需要人工批准；人类可随时接管，接管期间你的操作会被拒绝，请稍后重试或请求协助。人类可能随时调整你的能力或有效期。"
 	indent := func(t string) string { return "  " + strings.ReplaceAll(t, "\n", "\n  ") }
 

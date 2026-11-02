@@ -182,6 +182,10 @@ Every call is checked against the grant (revoked / expired → 401 with `grant_r
 capabilities (403 `capability_missing`) and the session state. Sensitive mode → 409 `sensitive_mode` for any
 input/exec; human control → 409 `human_in_control` for exec/input/interact.
 
+Agents never see where an SSH session really goes: in every `Session` they receive (and in the grant ticket) `target` is
+`<user>@hidden-host（非真实地址：目标地址、跳板和代理不对 Agent 公开）`, and a disconnect `error` is replaced by a generic
+message. Session and connection names are shown as the human chose them.
+
 - `GET /api/agent/me` → `{"grant": Grant, "session": Session, "server_time"}`
 - `GET /api/agent/sessions` → `Session[]` (only the granted session)
 - `GET /api/agent/sessions/{id}` → `Session`
