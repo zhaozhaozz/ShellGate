@@ -40,7 +40,7 @@ export function ModeControl({ session, onSession, canInteract }: { session: Sess
   }
   return (
     <div className="mode-ctl" title={MODE_HELP}>
-      <div><b>命令模式（逐条审核）</b><span className="note"> · 每条命令按下面的规则判定</span></div>
+      <div><b>命令模式（按授权配置）</b><span className="note"> · 按各授权的执行策略处理，选「按策略」时使用下面的规则</span></div>
       <div className="inline">
         <button className="btn sm" disabled={busy || session.state !== "running" || !canInteract} onClick={() => setMode({ mode: "interactive", duration: Number(mins) * 60 }, "已开放交互模式")}
           title={canInteract ? undefined : "没有生效中的授权勾选「交互模式」，开放后 Agent 也无法发送按键"}>开放交互模式</button>

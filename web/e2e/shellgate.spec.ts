@@ -86,7 +86,7 @@ test("session: agent access grouped in one panel, approvals and temporary rules,
   await expect(page.locator(".mode-ctl.interactive")).toContainText("剩余");
   await shot(page, "session-interactive");
   await page.getByRole("button", { name: "结束交互模式" }).click();
-  await expect(page.locator(".term-strip")).toContainText("命令模式（逐条审核）");
+  await expect(page.locator(".term-strip")).toContainText("命令模式");
 
   // Terminate: the in-app confirm dialog names the action; cancelling keeps the session.
   await page.locator(".control").getByRole("button", { name: "终止会话" }).click();

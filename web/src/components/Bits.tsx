@@ -28,7 +28,7 @@ export function ControllerBadge({ controller, big }: { controller: Controller; b
 }
 
 // MODE_HELP defines the two agent modes wherever they are shown.
-export const MODE_HELP = "交互模式：Agent 在限定时间内直接向终端发送按键（用于 vim、y/N 确认、全屏程序等），按键不经命令策略逐条审核，只审核能否进入、允许多久。命令模式：Agent 提交整条命令，每条都经命令策略审核。";
+export const MODE_HELP = "交互模式：Agent 在限定时间内直接向终端发送按键（用于 vim、y/N 确认、全屏程序等），按键不经命令策略逐条审核，只审核能否进入、允许多久。命令模式：Agent 提交整条命令，按授权的执行策略（全部放行 / 按策略 / 每条询问）处理。";
 
 export function ModeBadge({ mode }: { mode: Mode }) {
   return mode === "interactive" ? <Badge tone="teal" title={MODE_HELP}>交互模式</Badge> : <Badge tone="grey" title={MODE_HELP}>命令模式</Badge>;

@@ -82,7 +82,7 @@ const (
 // rules are the common rules; {Exec} and the other placeholders are
 // replaced with the interface's verbs.
 var rules = [ruleCount]string{
-	RuleReview:       "每条命令都会经命令策略审核：可能立即执行、等待人工批准，或被拒绝。被拒绝的命令不要原样重试，说明原因或请求协助。命令必须写成一行，多行脚本用 bash -c '...' 或先写成文件；命令里不能有 Tab、Ctrl-U 这类控制字符，! 要放进单引号或写成 \\!（否则会触发 shell 的历史展开，例如 !! 会变成上一条命令），这样的命令会被直接拒绝。",
+	RuleReview:       "命令按授权的执行策略处理：默认「按策略」，可能立即执行、等待人工批准，或被拒绝；「全部放行」跳过命令策略；「每条询问」逐条等待人工批准。被拒绝的命令不要原样重试，说明原因或请求协助。命令必须写成一行，多行脚本用 bash -c '...' 或先写成文件；命令里不能有 Tab、Ctrl-U 这类控制字符，! 要放进单引号或写成 \\!（否则会触发 shell 的历史展开，例如 !! 会变成上一条命令），这样的命令会被直接拒绝。",
 	RulePolicy:       "审核看命令实际做什么，而不是文本：人类设置的白名单目录内的读、写、删直接执行；白名单外的写和删、sudo、联网、ssh / docker exec、安装软件包、读取 .env 和私钥等通常要等批准；grep -r、rg 递归搜索和 cat * 这类可能读到敏感文件的通配符读取默认也要批准，能写出具体文件时就写具体文件；破坏性命令和 python -c、node -e 这类内联脚本通常被拒绝。操作结果里的 decision.category 说明命中了哪一类。",
 	RuleCwd:          "相对路径按 shell 的当前目录判定，而当前目录只有在提示符空闲时才确定：一次提交一条命令并等它结束；用 cd 目录 && 命令，不要用 cd 目录; 命令。待批准的命令按提交时的目录审核，批准前目录变了会被取消，需要重新提交。修改 PATH、alias、trap 或定义 shell 函数都需要批准，普通的 cd、pwd、echo、export FOO=bar 不需要。",
 	RuleExecFirst:    "尽量只用 {Exec} 提交命令（{Result}）。能用 -y、--yes、--no-pager、PAGER=cat、DEBIAN_FRONTEND=noninteractive 之类参数避免交互的，优先这样做。",

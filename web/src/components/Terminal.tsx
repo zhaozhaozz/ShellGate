@@ -267,7 +267,7 @@ function StatusStrip({ s, connected }: { s: Session | null; connected: boolean }
   return (
     <div className={`term-strip ${cls}`}>
       <span>控制权：<b>{!s ? "-" : s.controller === "human" ? "人类" : "Agent"}</b></span>
-      <span title={MODE_HELP}>模式：<b>{!s ? "-" : s.mode === "interactive" ? "交互模式（按键直通）" : "命令模式（逐条审核）"}</b>{counting && <>（{remaining(s!.interactive_until)}）</>}</span>
+      <span title={MODE_HELP}>模式：<b>{!s ? "-" : s.mode === "interactive" ? "交互模式（按键直通）" : "命令模式"}</b>{counting && <>（{remaining(s!.interactive_until)}）</>}</span>
       <span>敏感模式：<b>{s?.sensitive ? "开启（不记录、不转发给 Agent）" : "关闭"}</b></span>
       <span>{s?.busy ? <b>前台命令执行中{s.running_op ? `（${s.running_op}）` : ""}</b> : "空闲"}{s && s.queued_ops > 0 && <>，排队 <b>{s.queued_ops}</b></>}</span>
       <span className="right">{connected ? <b className="ok">● 已连接</b> : <b className="off">○ 连接中…</b>}</span>
