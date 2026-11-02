@@ -34,6 +34,7 @@ export function SessionView() {
   const [editName, setEditName] = useState<string | null>(null);
   const [policyOpen, setPolicyOpen] = useState(false);
   const [policyVersion, setPolicyVersion] = useState(0);
+  const [showEndedGrants, setShowEndedGrants] = useState(false);
   const policyConnId = session?.connection_id || "adhoc";
 
   const loadSession = useCallback(() => get<Session>(`/api/sessions/${encodeURIComponent(id)}`).then((s) => { setSession(s); setErr(""); }).catch((e) => setErr(errMsg(e))), [id]);
@@ -139,10 +140,12 @@ export function SessionView() {
             <div className="panel">
               <div className="panel-head"><h2>共享授权</h2><button className="btn sm primary" onClick={createGrant} disabled={creating || !session || session.state === "terminated"}>{creating ? "创建中…" : "创建授权"}</button></div>
               <div className="panel-body">
-                {grants.length === 0 ? <div className="note">还没有把这个会话共享给 Agent。点击「创建授权」立即生成令牌；能力、审批和有效期可以随后在这里修改。</div> : grants.map((g) => (
-                  <GrantEditor key={g.id} grant={g} compact onChanged={() => { loadGrants(); loadSession(); }} onRevoke={revoke} onDelete={removeGrant} />
-                ))}
-                {activeGrants.length === 0 && grants.length > 0 && <div className="note">没有生效中的授权。</div>}
+                {grants.length === 0 ? <div className="note">还没有把这个会话共享给 Agent。点击「创建授权」立即生成令牌；能力、审批和有效期可以随后在这里修改。</div>
+                  : (showEndedGrants ? grants : activeGrants).map((g) => (
+                    <GrantEditor key={g.id} grant={g} compact onChanged={() => { loadGrants(); loadSession(); }} onRevoke={revoke} onDelete={removeGrant} />
+                  ))}
+                {activeGrants.length === 0 && grants.length > 0 && !showEndedGrants && <div className="note">没有生效中的授权。</div>}
+                {grants.length > activeGrants.length && <button className="btn link sm" onClick={() => setShowEndedGrants(!showEndedGrants)}>{showEndedGrants ? "只看有效的" : `显示 ${grants.length - activeGrants.length} 条已失效的授权`}</button>}
               </div>
             </div>
             <div className="panel">
