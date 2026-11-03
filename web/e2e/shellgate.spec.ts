@@ -187,6 +187,22 @@ test("audit shows readable event names and filters by group", async ({ page }) =
   await shot(page, "audit");
 });
 
+test("settings convert buffer byte values while editing and keep saved values", async ({ page }) => {
+  await page.goto("/settings");
+  const buffer = page.getByLabel("会话输出缓冲（字节）", { exact: true });
+  const output = page.getByLabel("单次命令输出上限（字节）", { exact: true });
+  await buffer.fill("2097152");
+  await expect(buffer.locator("..")).toContainText("= 2.0 MB");
+  await output.fill("131072");
+  await expect(output.locator("..")).toContainText("= 128 KB");
+  await page.getByRole("button", { name: "保存设置", exact: true }).click();
+  await expect(page.locator(".toast")).toContainText("已保存");
+  await page.reload();
+  await expect(buffer).toHaveValue("2097152");
+  await expect(output).toHaveValue("131072");
+  await shot(page, "settings-buffer-sizes");
+});
+
 test("policy: the rule syntax guide opens in the UI and copies", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.goto("/policy");
