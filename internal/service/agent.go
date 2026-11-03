@@ -204,16 +204,23 @@ func (s *Service) connectionPolicyOf(sess *session.Session) (model.ConnectionPol
 	return s.store.GetConnectionPolicy(id)
 }
 
-func (s *Service) AgentOp(p Principal, opID string) (model.Op, error) {
-	sess, err := s.agentSession(&p, "", model.CapObserve)
+// agentOperation applies the same ownership boundary to reads, waits and
+// cancellation. Session scrollback is shared; operation records are grant-local.
+func (s *Service) agentOperation(p *Principal, opID string) (*session.Session, model.Op, error) {
+	sess, err := s.agentSession(p, "", model.CapObserve)
 	if err != nil {
-		return model.Op{}, err
+		return nil, model.Op{}, err
 	}
 	op, ok := sess.Op(opID)
-	if !ok {
-		return model.Op{}, ErrNotFound
+	if !ok || op.GrantID != p.Grant.ID {
+		return nil, model.Op{}, ErrNotFound
 	}
-	return op, nil
+	return sess, op, nil
+}
+
+func (s *Service) AgentOp(p Principal, opID string) (model.Op, error) {
+	_, op, err := s.agentOperation(&p, opID)
+	return op, err
 }
 
 type OpOutputResult struct {
@@ -266,7 +273,7 @@ func dropEcho(txt, command string) string {
 }
 
 func (s *Service) AgentOpOutput(p Principal, opID string, strip bool) (OpOutputResult, error) {
-	sess, err := s.agentSession(&p, "", model.CapObserve)
+	sess, _, err := s.agentOperation(&p, opID)
 	if err != nil {
 		return OpOutputResult{}, err
 	}
@@ -274,7 +281,7 @@ func (s *Service) AgentOpOutput(p Principal, opID string, strip bool) (OpOutputR
 }
 
 func (s *Service) AgentWaitOp(ctx context.Context, p Principal, opID string, timeout time.Duration) (model.Op, error) {
-	sess, err := s.agentSession(&p, "", model.CapObserve)
+	sess, _, err := s.agentOperation(&p, opID)
 	if err != nil {
 		return model.Op{}, err
 	}
@@ -288,13 +295,9 @@ func (s *Service) AgentWaitOp(ctx context.Context, p Principal, opID string, tim
 }
 
 func (s *Service) AgentCancelOp(p Principal, opID string) (model.Op, error) {
-	sess, err := s.agentSession(&p, "", model.CapObserve)
+	sess, _, err := s.agentOperation(&p, opID)
 	if err != nil {
 		return model.Op{}, err
-	}
-	op, ok := sess.Op(opID)
-	if !ok || op.GrantID != p.Grant.ID {
-		return model.Op{}, ErrNotFound
 	}
 	out, err := sess.Cancel(opID, p.Label())
 	return out, mapSessionErr(err)
