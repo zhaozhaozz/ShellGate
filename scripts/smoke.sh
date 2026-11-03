@@ -117,7 +117,8 @@ G2=$(human -d "{\"session_id\":\"$SID\"}" "$B/api/grants")
 check "one-click grant gets defaults" "$(echo "$G2" | jq "(d['grant']['agent_name'].startswith('agent-'), sorted(d['grant']['capabilities']), d['grant'].get('expires_at'), d['ssh_user']==d['grant']['agent_name'])")" "(True, ['assist', 'exec', 'observe'], None, False)"
 check "ssh snippet uses the shell user" "$(echo "$G2" | jq "d['ssh_command'].split()[-1].split('@')[0] == '${USER:-test}' and d['ssh_user']=='${USER:-test}'")" True
 G2ID=$(echo "$G2" | jq "d['grant']['id']"); G2TOK=$(echo "$G2" | jq "d['token']")
-check "CLI, MCP and SSH notes carry the same rules" "$(echo "$G2" | jq "all('单独开通「交互模式」' in d['notes'][k] and '不要执行 exit' in d['notes'][k] for k in ('cli','mcp','ssh'))")" True
+check "grant ticket only offers MCP and SSH" "$(echo "$G2" | jq "(sorted(d['notes']), 'cli_commands' in d, 'sgsh' in d['ticket'], 'CLI' in d['ticket'])")" "(['mcp', 'ssh'], False, False, False)"
+check "MCP and SSH notes carry the same rules" "$(echo "$G2" | jq "all('单独开通「交互模式」' in d['notes'][k] and '不要执行 exit' in d['notes'][k] for k in ('mcp','ssh'))")" True
 check "sgsh guide prints the rules" "$($S guide | head -1)" "规则："
 human -X PATCH -d '{"capabilities":["observe"],"agent_name":"renamed bot","expires_in":3600,"require_approval":true}' "$B/api/grants/$G2ID" >/dev/null
 check "grant update applied" "$(human "$B/api/grants/$G2ID" | jq "(d['agent_name'], d['capabilities'], d['require_approval'], d['expires_at'] is not None)")" "('renamed bot', ['observe'], True, True)"
@@ -204,7 +205,7 @@ if command -v sshd >/dev/null || [ -x /usr/sbin/sshd ]; then
   UG=$(human -d "{\"session_id\":\"$USID\",\"agent_name\":\"up-agent\",\"capabilities\":[\"observe\",\"exec\"],\"expires_in\":600}" "$B/api/grants")
   UTOK=$(echo "$UG" | jq "d['token']")
   # The ShellGate URL in the ticket is 127.0.0.1 too; the upstream is 127.0.0.1:$UPPORT.
-  check "agent ticket hides the upstream address" "$(echo "$UG" | jq "(':$UPPORT' in d['ticket'] + d['notes']['cli'] + d['notes']['mcp'], 'hidden-host' in d['ticket'])")" "(False, True)"
+  check "agent ticket hides the upstream address" "$(echo "$UG" | jq "(':$UPPORT' in d['ticket'] + ''.join(d['notes'].values()), 'hidden-host' in d['ticket'])")" "(False, True)"
   check "agent session view hides the upstream address" "$(curl -s -H "Authorization: Bearer $UTOK" "$B/api/agent/me" | jq "('127.0.0.1' in d['session']['target'], 'hidden-host' in d['session']['target'])")" "(False, True)"
   human -d '{"action":"release"}' "$B/api/sessions/$USID/control" >/dev/null
   check "agent exec over upstream ssh" "$(SHELLGATE_URL=$B SHELLGATE_TOKEN=$UTOK $S exec 'echo $SSH_CONNECTION | cut -d" " -f4' 2>/dev/null)" "$UPPORT"

@@ -31,7 +31,7 @@ test("sidebar groups the navigation and every page renders", async ({ page }) =>
   }
 });
 
-test("session: agent access grouped in one panel, approvals and temporary rules, terminate", async ({ page }) => {
+test("session: agent access grouped in one panel, approvals and temporary rules, terminate", async ({ page, context }) => {
   const id = await openLocalSession(page, "e2e-shell");
   // Side panel grouped by who it concerns; everything about the agent in the first panel.
   expect(await sideHeadings(page)).toEqual(["Agent 访问", "人工控制", "操作记录"]);
@@ -42,8 +42,20 @@ test("session: agent access grouped in one panel, approvals and temporary rules,
   await expect(page.locator(".term-strip")).toContainText("控制权：人类");
 
   // One-click grant, then read the token from the ticket.
+  const createdGrant = page.waitForResponse((r) => r.url().endsWith("/api/grants") && r.request().method() === "POST");
   await page.getByRole("button", { name: "创建授权" }).click();
+  const created = await (await createdGrant).json();
+  expect(created).not.toHaveProperty("cli_commands");
+  expect(created.notes).not.toHaveProperty("cli");
+  expect(created.ticket).not.toMatch(/CLI|sgsh/);
   const ticket = page.getByRole("dialog", { name: /创建授权/ });
+  // SSH ingress is disabled in this fixture, so only MCP is offered.
+  await expect(ticket.locator(".tabs button")).toHaveText(["MCP"]);
+  await expect(ticket.locator(".tabs .on")).toHaveText("MCP");
+  await expect(ticket.locator(".snippet")).toHaveText(created.notes.mcp);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await ticket.getByRole("button", { name: "只复制 MCP 配置" }).click();
+  expect(JSON.parse(await page.evaluate(() => navigator.clipboard.readText()))).toEqual(created.mcp_config);
   const token = (await ticket.locator(".ticket-token .token").innerText()).trim();
   expect(token).toMatch(/^sg_/);
   // Input is still the human's: the ticket says so and offers to hand it over.

@@ -133,21 +133,19 @@ type GrantInput struct {
 }
 
 type GrantResult struct {
-	Grant       model.Grant    `json:"grant"`
-	Token       string         `json:"token"`
-	Ticket      string         `json:"ticket"`       // full text covering every access method
-	Notes       TicketNotes    `json:"notes"`        // one complete, self-contained note per access method
-	CLICommands string         `json:"cli_commands"` // sgsh snippet
-	MCPConfig   map[string]any `json:"mcp_config"`
-	SSHCommand  string         `json:"ssh_command,omitempty"`
-	SSHUser     string         `json:"ssh_user,omitempty"` // user name in the ssh snippet (the shell's real user)
-	MCPURL      string         `json:"mcp_url"`
-	BaseURL     string         `json:"base_url"`
+	Grant      model.Grant    `json:"grant"`
+	Token      string         `json:"token"`
+	Ticket     string         `json:"ticket"` // full text covering every access method
+	Notes      TicketNotes    `json:"notes"`  // one complete, self-contained note per access method
+	MCPConfig  map[string]any `json:"mcp_config"`
+	SSHCommand string         `json:"ssh_command,omitempty"`
+	SSHUser    string         `json:"ssh_user,omitempty"` // user name in the ssh snippet (the shell's real user)
+	MCPURL     string         `json:"mcp_url"`
+	BaseURL    string         `json:"base_url"`
 }
 
 // TicketNotes are the paste-ready instructions for an agent, one per method.
 type TicketNotes struct {
-	CLI string `json:"cli"`
 	MCP string `json:"mcp"`
 	SSH string `json:"ssh,omitempty"`
 }
@@ -331,7 +329,6 @@ func (s *Service) ticket(g model.Grant, v model.Session, token string) GrantResu
 	case model.ExecutionAllow:
 		approval = "命令全部放行，不经命令策略；"
 	}
-	cli := fmt.Sprintf("sgsh connect %s %s\nsgsh exec 'pwd'            # 提交命令并等待结果\nsgsh output --follow       # 观察终端输出", base, token)
 	sshHost, sshPort := s.sshAdvertised()
 	// The ingress ignores the user name (the token identifies the agent), so
 	// show the shell's real user: it must be a valid login name and it tells
@@ -362,13 +359,6 @@ func (s *Service) ticket(g model.Grant, v model.Session, token string) GrantResu
 	indent := func(t string) string { return "  " + strings.ReplaceAll(t, "\n", "\n  ") }
 
 	notes := TicketNotes{}
-	notes.CLI = strings.Join([]string{
-		intro,
-		"接入方式（CLI，sgsh 是 ShellGate 的命令行助手）：",
-		indent(cli),
-		agentguide.Text(agentguide.CLI),
-		"随时可用 sgsh guide 重新查看这些规则。",
-	}, "\n")
 	notes.MCP = strings.Join([]string{
 		intro,
 		fmt.Sprintf("接入方式（MCP，Streamable HTTP）：地址 %s/mcp，请求头 Authorization: Bearer %s。客户端配置：", base, token),
@@ -387,13 +377,15 @@ func (s *Service) ticket(g model.Grant, v model.Session, token string) GrantResu
 	}
 	var b strings.Builder
 	b.WriteString(intro + "\n")
-	fmt.Fprintf(&b, "接入方式一（CLI）：\n%s\n", indent(cli))
-	fmt.Fprintf(&b, "接入方式二（MCP）：POST %s/mcp，请求头 Authorization: Bearer %s\n", base, token)
+	fmt.Fprintf(&b, "接入方式一（MCP）：POST %s/mcp，请求头 Authorization: Bearer %s\n", base, token)
 	if sshCmd != "" {
-		fmt.Fprintf(&b, "接入方式三（SSH）：%s  （密码即上面的令牌；`ssh ... 'cmd'` 提交单条命令）\n", sshCmd)
+		fmt.Fprintf(&b, "接入方式二（SSH）：%s  （密码即上面的令牌；`ssh ... 'cmd'` 提交单条命令）\n", sshCmd)
 	}
-	b.WriteString(agentguide.Text(agentguide.CLI) + "\n（以上规则以 CLI 为例；MCP / SSH 的对应写法见各自的说明，或运行 sgsh guide。）")
-	return GrantResult{Grant: g, Token: token, Ticket: b.String(), Notes: notes, CLICommands: cli, MCPConfig: mcp, SSHCommand: sshCmd, SSHUser: sshUser, MCPURL: base + "/mcp", BaseURL: base}
+	b.WriteString(agentguide.Text(agentguide.MCP))
+	if sshCmd != "" {
+		b.WriteString("\n（以上规则以 MCP 为例；SSH 的对应写法见 SSH 接入说明。）")
+	}
+	return GrantResult{Grant: g, Token: token, Ticket: b.String(), Notes: notes, MCPConfig: mcp, SSHCommand: sshCmd, SSHUser: sshUser, MCPURL: base + "/mcp", BaseURL: base}
 }
 
 func (s *Service) ListGrants(sessionID string) ([]model.Grant, error) {

@@ -196,13 +196,12 @@ export interface GrantCreated {
   grant: Grant;
   token: string;
   ticket: string;
-  cli_commands: string;
   mcp_config: Record<string, unknown>;
   mcp_url: string;
   base_url: string;
   ssh_command?: string;
   ssh_user?: string;
-  notes: { cli: string; mcp: string; ssh?: string };
+  notes: { mcp: string; ssh?: string };
 }
 export type GrantResult = GrantCreated;
 

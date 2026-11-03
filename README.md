@@ -1,6 +1,6 @@
 # ShellGate
 
-ShellGate is a shared shell service for humans and AI agents. A user opens a local or SSH terminal session in the browser, then shares that session with an agent under a persistent, revocable grant. Grants remain valid for their configured duration across disconnects and server restarts; the next authorized access reconnects a disconnected session automatically. The agent operates it like a shell (CLI, standard SSH, or MCP) while the user watches the same terminal live, approves risky commands, takes over the keyboard for passwords or MFA, and hands control back.
+ShellGate is a shared shell service for humans and AI agents. A user opens a local or SSH terminal session in the browser, then shares that session with an agent under a persistent, revocable grant. Grants remain valid for their configured duration across disconnects and server restarts; the next authorized access reconnects a disconnected session automatically. The agent operates it through standard SSH or MCP while the user watches the same terminal live, approves risky commands, takes over the keyboard for passwords or MFA, and hands control back.
 
 ShellGate does not run a model and does not plan tasks. It manages **terminal sessions and who may type into them**.
 
@@ -55,7 +55,7 @@ The web password is printed once on first start (or set `SHELLGATE_PASSWORD`; `s
    SSH connections can go through HTTP CONNECT or SOCKS5 proxies. Proxies are global: the **设置 (Settings)** page lists them (`socks5://127.0.0.1:1080`, `socks5h://user@proxy:1080` to let the proxy resolve the host name, `http://proxy:8080`, `https://…`), marks one as the default and can test it against any `host:port` (the proxy accepting and the target answering are shown separately: many proxies accept before they have reached the target). The connect log does the same, so "proxy accepted" is never mistaken for "SSH server reached". Each connection picks **默认** (follow the default proxy; direct when there is none), **不使用代理**, or a specific proxy. The proxy carries the first hop — the target, or the first ProxyJump host; later hops are tunnelled through SSH. Proxy passwords are stored encrypted and never returned. The same page holds the other service-wide settings (interactive-mode default and limit, audit retention, buffer sizes) and shows the public URL and SSH ingress.
    **密钥 (Keys)** manages SSH key pairs: generate a new ed25519/RSA pair (the public key is shown for `authorized_keys`), pick an existing private key from the ShellGate host through a file browser, or paste one. Private keys are stored encrypted and never returned; connections simply reference a key pair, and the connection dialog can generate or pick a key inline.
 2. Open the session. The terminal is yours until you press **交还给 Agent**.
-3. **Agent 访问 → 创建授权** creates a grant with one click and shows the token with CLI / MCP / SSH tabs to copy to the agent (the token is shown once). Its name, capabilities (`observe`, `exec`, `interact`, `assist`), **执行策略** (全部放行 / 按策略 / 每条询问; defaults to 按策略) and expiry are edited under **授权与能力** in the same panel at any time and apply to the agent's next request. The session side panel is grouped by who it concerns: **Agent 访问** (待审批, 授权与能力, 命令审核 — the review mode with the button that opens a time-limited interactive window, the whitelist, sensitive paths and temporary approvals), **人工控制** (takeover, sensitive mode, interrupt / terminate) and **操作记录**. The session page fills the browser height: terminal scrollback and the right-hand panel scroll independently. On narrow screens they stack vertically while retaining separate scroll areas; hiding the panel gives the terminal all remaining space. Interactive mode only affects agents, and only those whose grant has the `interact` capability. The SSH snippet uses the shell's real user name; the ingress identifies the agent by the token, not the user name.
+3. **Agent 访问 → 创建授权** creates a grant with one click and shows the token with MCP / SSH tabs to copy to the agent (the token is shown once). Its name, capabilities (`observe`, `exec`, `interact`, `assist`), **执行策略** (全部放行 / 按策略 / 每条询问; defaults to 按策略) and expiry are edited under **授权与能力** in the same panel at any time and apply to the agent's next request. The session side panel is grouped by who it concerns: **Agent 访问** (待审批, 授权与能力, 命令审核 — the review mode with the button that opens a time-limited interactive window, the whitelist, sensitive paths and temporary approvals), **人工控制** (takeover, sensitive mode, interrupt / terminate) and **操作记录**. The session page fills the browser height: terminal scrollback and the right-hand panel scroll independently. On narrow screens they stack vertically while retaining separate scroll areas; hiding the panel gives the terminal all remaining space. Interactive mode only affects agents, and only those whose grant has the `interact` capability. The SSH snippet uses the shell's real user name; the ingress identifies the agent by the token, not the user name.
 4. Watch the agent work. A pending command appears inside the terminal at the prompt, where it would be typed, in a highlighted style, with a floating bar right under it holding 批准 / 放行 30 分钟 / 拒绝 (assist requests show 已完成 and 进入敏感模式), so it can be answered without leaving the shell view. Command previews in the terminal, approval cards and operation history wrap at the available width, show up to six lines and scroll to reveal the complete command; inline approval actions stay within the terminal. The **待审批** section of the Agent 访问 panel and the **待审批** inbox list the same requests with the full text, the category that triggered (for example 提权 or 白名单外写删), the directory the command starts in and other temporary-allow durations. Temporary approvals granted in a session are listed under **命令审核** next to the whitelist and can be revoked there; one only covers the same command from the same grant, in the same session and directory. A command approved after the shell moved to another directory is cancelled instead of run, and the agent has to submit it again.
 5. **接管** to type yourself (this pauses the agent), **中断前台** to send Ctrl-C, **终止会话** to end it. These are three different buttons on purpose.
 6. When the agent asks for help (password, MFA, a choice), enter **敏感模式** if secrets are involved, do the step, then **已完成，通知 Agent**.
@@ -81,25 +81,11 @@ This is a policy gate, not a sandbox: it judges what a command says, statically.
 
 ## Agent interfaces
 
-All three use the grant token and go through the same policy and control checks.
-
-**CLI** (`bin/sgsh`, credentials in `~/.config/sgsh/credentials.json`):
-
-```bash
-sgsh connect http://host:8080 sg_...
-sgsh guide                             # the rules for working in the shared session
-sgsh exec 'git status'                 # submit, wait, print output; exit code = command's
-sgsh exec --marker suffix 'ls'         # inside sudo -s / nested ssh where the prompt hook is absent
-sgsh output --follow                   # watch the terminal stream
-sgsh interact --reason "answer prompt" # ask for interactive mode, then: sgsh input 'y\n'
-sgsh assist --sensitive "enter the sudo password"
-```
-
-Exit codes: the command's status; `126` denied; `125` cancelled/unknown; `124` still running after `--wait`; `75` human in control or sensitive mode (retry later); `77` grant revoked/expired.
+Grant tickets offer MCP and SSH. Both use the grant token and go through the same policy and control checks. MCP is shown by default; SSH is offered when the SSH ingress is enabled.
 
 **SSH ingress**: `ssh -p 2222 <agent>@host 'command'` runs one reviewed command (token as password, or a public key registered on the grant). An interactive `ssh` attaches to the shared terminal and requests interactive mode automatically.
 
-**MCP**: Streamable HTTP at `/mcp` with `Authorization: Bearer sg_...`. Tools: `session_info`, `read_output`, `exec_command`, `get_operation`, `wait_operation`, `cancel_operation`, `interrupt`, `request_interactive`, `end_interactive`, `send_input`, `request_assist`. See `skill/shellgate/SKILL.md` for the agent-facing guide. The rules agents get (review, approvals, interactive mode, assistance, exit codes) are written once in `internal/agentguide` and rendered for each interface: the CLI / MCP / SSH notes of the grant ticket, the MCP server instructions, `sgsh guide` and the SSH ingress greeting.
+**MCP**: Streamable HTTP at `/mcp` with `Authorization: Bearer sg_...`. Tools: `session_info`, `read_output`, `exec_command`, `get_operation`, `wait_operation`, `cancel_operation`, `interrupt`, `request_interactive`, `end_interactive`, `send_input`, `request_assist`. The rules agents get (review, approvals, interactive mode, assistance, exit codes) are written once in `internal/agentguide` and rendered for each interface: the MCP / SSH notes of the grant ticket, the MCP server instructions and the SSH ingress greeting.
 
 The full HTTP contract is in `docs/api.md`.
 
@@ -112,6 +98,8 @@ The web terminal ships MesloLGS NF (the Nerd Font build of Meslo used by powerle
 After the shell starts, ShellGate types one POSIX line that defines a hook printing `OSC 133;D;<exit>` before every prompt (bash `PROMPT_COMMAND`, zsh `precmd`). The same hook reports `$PWD` and `$HOME` just before the marker, so the command policy can resolve relative paths against the directory the next command will run in. Both are stripped from what humans see. The directory counts as known only while the shell sits at a prompt that reported it: once an agent command starts or someone types a line, it is unknown again until the next prompt, and relative paths are then treated as outside every whitelist. For shells without the hook (sh/dash), or when the agent passes `--marker suffix` for a nested shell, the marker is appended to the command itself. A command whose marker never arrives stays `running` until the agent interrupts it or its timeout reports `unknown`; the session's `busy` flag tells agents the prompt is not back.
 
 ## Development
+
+`bin/sgsh` remains a REST helper for diagnostics and regression tests; it is not included in grant tickets.
 
 ```bash
 make test          # go vet + unit tests (term parser/ring, policy); needs ../shell_permission
