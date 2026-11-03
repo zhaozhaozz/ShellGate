@@ -8,7 +8,9 @@ MSG=${1:-}
 [ -n "$MSG" ] || { echo "usage: scripts/ship.sh \"commit message\" [--smoke]"; exit 2; }
 SMOKE=${2:-}
 
-echo "== go vet + tests"; go vet ./... && go test ./...
+echo "== go vet + tests"
+go vet ./...
+go test ./...
 echo "== web build";      (cd web && npm run build >/dev/null)
 rm -rf internal/webembed/dist && cp -r web/dist internal/webembed/dist && touch internal/webembed/dist/.gitkeep
 echo "== binaries";       make -s server

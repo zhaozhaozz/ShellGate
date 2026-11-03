@@ -16,7 +16,23 @@ case "${1:-start}" in
     SHELLGATE_PASSWORD=${SHELLGATE_PASSWORD:-devpass} SHELLGATE_PUBLIC_URL=http://$PUBLIC_HOST:$PORT SHELLGATE_LOG_LEVEL=debug \
       nohup ./bin/shellgate serve > "$DIR/server.log" 2>&1 &
     echo $! > "$DIR/pid"
-    for _ in $(seq 1 30); do curl -sf "http://127.0.0.1:$PORT/api/health" >/dev/null && break; sleep 0.2; done
+    expected=$(./bin/shellgate version)
+    ready=false
+    for _ in $(seq 1 30); do
+      kill -0 "$(cat "$DIR/pid")" 2>/dev/null || break
+      if out=$(curl -sf "http://127.0.0.1:$PORT/api/health" 2>/dev/null) &&
+        python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(not (d.get("ok") is True and d.get("version") == sys.argv[1]))' "$expected" <<< "$out" 2>/dev/null; then
+        ready=true
+        break
+      fi
+      sleep 0.2
+    done
+    if [ "$ready" != true ]; then
+      echo "service did not become healthy at version $expected; see: $DIR/server.log" >&2
+      kill "$(cat "$DIR/pid")" 2>/dev/null || true
+      rm -f "$DIR/pid"
+      exit 1
+    fi
     echo "started pid $(cat "$DIR/pid") on ${BIND:-*}:$PORT (ssh ${BIND:-*}:$SSHPORT), tickets use http://$PUBLIC_HOST:$PORT"
     if [ -z "${SHELLGATE_PASSWORD:-}" ] && [ "$BIND" != 127.0.0.1 ] && [ "$BIND" != localhost ]; then
       echo "warning: reachable from the network with the default password devpass; set SHELLGATE_PASSWORD or BIND=127.0.0.1" >&2
