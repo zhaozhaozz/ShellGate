@@ -7,6 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 DIR=temp/smoke; rm -rf "$DIR"; mkdir -p "$DIR/xdg"
+SHELLDIR=$PWD/$DIR/shared; mkdir -p "$SHELLDIR"
 PORT=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
 SSHPORT=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
 B=http://127.0.0.1:$PORT
@@ -56,11 +57,11 @@ check "agent blocked while human controls" "$($S exec 'true' >/dev/null 2>&1; ec
 human -d '{"action":"release"}' "$B/api/sessions/$SID/control" >/dev/null
 check "exec output" "$($S exec 'echo hello | tr a-z A-Z' 2>/dev/null)" HELLO
 check "exec exit code" "$($S exec 'exit_code=3; (exit $exit_code)' >/dev/null 2>&1; echo $?)" 3
-$S exec 'cd /tmp && export SMOKE=1' >/dev/null 2>&1
-check "shared cwd/env" "$($S exec 'pwd; echo $SMOKE' 2>/dev/null | tr '\n' ' ')" "/tmp 1 "
+$S exec "cd '$SHELLDIR' && export SMOKE=1" >/dev/null 2>&1
+check "shared cwd/env" "$($S exec 'pwd; echo $SMOKE' 2>/dev/null | tr '\n' ' ')" "$SHELLDIR 1 "
 check "suffix marker" "$($S exec --marker suffix 'echo sfx' 2>/dev/null)" sfx
 check "multi-line rejected" "$($S exec "$(printf 'a\nb')" >/dev/null 2>&1; echo $?)" 1
-check "control characters rejected (Ctrl-U would rewrite the line)" "$($S exec "$(printf 'echo ok\025touch smoke-ctrlu')" >/dev/null 2>&1; echo $?; test -e /tmp/smoke-ctrlu && echo created)" 1
+check "control characters rejected (Ctrl-U would rewrite the line)" "$($S exec "$(printf 'echo ok\025touch smoke-ctrlu')" >/dev/null 2>&1; echo $?; test -e "$SHELLDIR/smoke-ctrlu" && echo created)" 1
 check "history expansion rejected" "$($S exec 'echo !!' >/dev/null 2>&1; echo $?)" 1
 
 # --- policy: deny, ask+deny, ask+approve once, temp approval
@@ -78,17 +79,17 @@ check "temp approval creates rule" "$(human "$B/api/policy/rules" | jq "len([r f
 check "temp rule allows same command" "$($S exec 'sudo -n true' >/dev/null 2>&1; echo $?)" 1
 check "temp rule does not cover other command" "$($S exec --wait 1 'sudo -n id' >/dev/null 2>&1; echo $?)" 124
 human -d '{}' "$B/api/ops/$(pending)/cancel" >/dev/null
-check "temp rule records grant and directory" "$(human "$B/api/policy/rules" | jq "(d[0]['cwd'], bool(d[0]['grant_id']))")" "('/tmp', True)"
+check "temp rule records grant and directory" "$(human "$B/api/policy/rules" | jq "(d[0]['cwd'], bool(d[0]['grant_id']))")" "('$SHELLDIR', True)"
 $S exec 'cd /' >/dev/null 2>&1
 check "temp rule does not apply in another directory" "$($S exec --wait 1 'sudo -n true' >/dev/null 2>&1; echo $?)" 124
 OP=$(pending)
-$S exec 'cd /tmp' >/dev/null 2>&1
+$S exec "cd '$SHELLDIR'" >/dev/null 2>&1
 human -d '{"scope":"once"}' "$B/api/ops/$OP/approve" >/dev/null; sleep 0.5
-check "approved op cancelled when the directory changed" "$($S op "$OP" | jq "(d['state'], d['error'].startswith('目录已从 / 变为 /tmp'))")" "('cancelled', True)"
+check "approved op cancelled when the directory changed" "$($S op "$OP" | jq "(d['state'], d['error'].startswith('目录已从 / 变为 $SHELLDIR'))")" "('cancelled', True)"
 
 # --- command policy: whitelist, cd tracking, sensitive files, categories, rule file
 WORK=$PWD/$DIR/work; mkdir -p "$WORK"
-check "session reports its directory" "$(human "$B/api/sessions/$SID" | jq "d['cwd']")" /tmp
+check "session reports its directory" "$(human "$B/api/sessions/$SID" | jq "d['cwd']")" "$SHELLDIR"
 check "whitelist saved without duplicates" "$(human -X PUT -d "{\"writable_dirs\":[\"$WORK/\",\"$WORK\"],\"sensitive_paths\":[\"*.key\",\"*.key\"]}" "$B/api/policy/connections/adhoc" | jq "(len(d['writable_dirs']), len(d['sensitive_paths']))")" "(1, 1)"
 check "relative whitelist dir rejected" "$(human -X PUT -d '{"writable_dirs":["rel/dir"]}' -o /dev/null -w '%{http_code}' "$B/api/policy/connections/adhoc")" 400
 check "write and delete inside whitelist run" "$($S exec "cd $WORK && touch a.txt && rm a.txt" >/dev/null 2>&1; echo $?)" 0
@@ -179,7 +180,7 @@ if command -v sshd >/dev/null || [ -x /usr/sbin/sshd ]; then
   SSHD=$(command -v sshd || echo /usr/sbin/sshd); SD=$PWD/$DIR/sshd; mkdir -p "$SD"
   ssh-keygen -q -t ed25519 -N '' -f "$SD/hostkey"; cp "$DIR/key.pub" "$SD/authorized_keys"
   printf 'Port %s\nListenAddress 127.0.0.1\nHostKey %s/hostkey\nPidFile %s/sshd.pid\nAuthorizedKeysFile %s/authorized_keys\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\nLogLevel ERROR\n' "$UPPORT" "$SD" "$SD" "$SD" > "$SD/sshd_config"
-  "$SSHD" -f "$SD/sshd_config"; sleep 0.5
+  "$SSHD" -f "$SD/sshd_config" -E "$SD/sshd.log"; sleep 0.5
   python3 scripts/testproxy.py socks5 "$SOCKSPORT" "$DIR/socks.log" alice:s3cret & SOCKSPID=$!
   python3 scripts/testproxy.py http "$HTTPPORT" "$DIR/http.log" & HTTPPID=$!
   trap 'kill $PID $(cat "$SD/sshd.pid" 2>/dev/null) $SOCKSPID $HTTPPID 2>/dev/null || true' EXIT
@@ -207,6 +208,13 @@ if command -v sshd >/dev/null || [ -x /usr/sbin/sshd ]; then
   check "agent session view hides the upstream address" "$(curl -s -H "Authorization: Bearer $UTOK" "$B/api/agent/me" | jq "('127.0.0.1' in d['session']['target'], 'hidden-host' in d['session']['target'])")" "(False, True)"
   human -d '{"action":"release"}' "$B/api/sessions/$USID/control" >/dev/null
   check "agent exec over upstream ssh" "$(SHELLGATE_URL=$B SHELLGATE_TOKEN=$UTOK $S exec 'echo $SSH_CONNECTION | cut -d" " -f4' 2>/dev/null)" "$UPPORT"
+  UGRANT=$(echo "$UG" | jq "d['grant']['id']")
+  human -X PATCH -d '{"execution_mode":"allow"}' "$B/api/grants/$UGRANT" >/dev/null
+  curl -s -H "Authorization: Bearer $UTOK" -H "$J" -d '{"command":"exit"}' "$B/api/agent/sessions/$USID/exec" >/dev/null
+  for _ in $(seq 1 50); do [ "$(human "$B/api/sessions/$USID" | jq "d['state']")" = disconnected ] && break; sleep 0.1; done
+  check "SSH disconnect keeps the grant active" "$(human "$B/api/grants/$UGRANT" | jq "d['status']")" active
+  check "agent access automatically reconnects SSH" "$(curl -s -H "Authorization: Bearer $UTOK" "$B/api/agent/me" | jq "(d['session']['id'], d['session']['state'], d['grant']['expires_at'])")" "('$USID', 'running', '$(echo "$UG" | jq "d['grant']['expires_at']")')"
+  check "agent can execute after SSH reconnect" "$(SHELLGATE_URL=$B SHELLGATE_TOKEN=$UTOK $S exec 'echo reconnected' 2>/dev/null)" reconnected
   check "known host reopens without challenge" "$(human -d '{"name":"up2"}' "$B/api/connections/$CID/sessions" | jq "bool(d.get('session')) and not d.get('challenge')")" True
 
   # proxies are global: a SOCKS5 proxy with a password (moved out of the URL and sealed), an HTTP CONNECT proxy
@@ -304,12 +312,17 @@ if command -v sshd >/dev/null || [ -x /usr/sbin/sshd ]; then
   check "sync updates changed host" "$(echo "$SY" | jq "(d['updated'], sorted(d['removed']))")" "(['smoke-up'], ['smoke-jump', 'smoke-proxy'])"
   check "updated connection keeps id, new user" "$(human "$B/api/connections" | jq "[(c['id']=='$UPC', c['ssh']['user']) for c in d if c['name']=='smoke-up'][0]")" "(True, 'someone')"
   check "removed host connection is gone" "$(human "$B/api/connections" | jq "len([c for c in d if c['name']=='smoke-jump'])")" 0
-  kill "$(cat "$SD/sshd.pid")"; rm -f "$SD/hostkey" "$SD/hostkey.pub"; ssh-keygen -q -t ed25519 -N '' -f "$SD/hostkey"; "$SSHD" -f "$SD/sshd_config"; sleep 0.5
+  kill "$(cat "$SD/sshd.pid")"; rm -f "$SD/hostkey" "$SD/hostkey.pub"; ssh-keygen -q -t ed25519 -N '' -f "$SD/hostkey"; "$SSHD" -f "$SD/sshd_config" -E "$SD/sshd.log"; sleep 0.5
   R=$(human -d '{"name":"up3"}' "$B/api/connections/$CID/sessions")
   check "changed host key is flagged" "$(echo "$R" | jq "(d.get('challenge') or {}).get('changed')")" True
   ATT=$(echo "$R" | jq "d['challenge']['attempt_id']")
   human -d '{"cancel":true}' "$B/api/connect-attempts/$ATT" >/dev/null || true
   check "refused connect leaves session disconnected" "$(human "$B/api/sessions" | jq "[s['state'] for s in d if s['name']=='up3'][0]")" disconnected
+  curl -s -H "Authorization: Bearer $UTOK" -H "$J" -d '{"command":"exit"}' "$B/api/agent/sessions/$USID/exec" >/dev/null
+  for _ in $(seq 1 50); do [ "$(human "$B/api/sessions/$USID" | jq "d['state']")" = disconnected ] && break; sleep 0.1; done
+  AUTOERR=$(curl -s -H "Authorization: Bearer $UTOK" "$B/api/agent/me")
+  check "automatic SSH reconnect leaves changed keys to the human" "$(echo "$AUTOERR" | jq "(d['code'], '127.0.0.1' in json.dumps(d), ':$UPPORT' in json.dumps(d), 'SHA256:' in json.dumps(d))")" "('reconnect_failed', False, False, False)"
+  check "failed automatic reconnect keeps the grant active" "$(human "$B/api/grants/$UGRANT" | jq "d['status']")" active
   human -d '{}' "$B/api/sessions/$USID/terminate" >/dev/null
 else
   echo "skip upstream ssh checks: sshd not installed"
@@ -331,6 +344,13 @@ check "reconnect keeps shell choice" "$(human "$B/api/sessions/$SID" | jq "d['ta
 check "terminate" "$(human -d '{}' "$B/api/sessions/$SID/terminate" | jq "d['state']")" terminated
 check "audit has events" "$(human "$B/api/audit?session_id=$SID&limit=5" | jq "len(d) > 0")" True
 
+# A live session and its grant must survive the process, including settings
+# and input ownership; a manual termination remains stopped across restart.
+PSID=$(human -d "{\"name\":\"persistent\",\"kind\":\"local\",\"local\":{\"shell\":\"/bin/bash\",\"dir\":\"$SHELLDIR\",\"env\":{\"PERSISTENT_SETTING\":\"saved\"}}}" "$B/api/sessions" | jq "d['session']['id']")
+PG=$(human -d "{\"session_id\":\"$PSID\",\"execution_mode\":\"allow\",\"expires_in\":3600}" "$B/api/grants")
+PTOK=$(echo "$PG" | jq "d['token']")
+human -d '{"action":"release"}' "$B/api/sessions/$PSID/control" >/dev/null
+
 # --- browser logins survive a restart and die with a password reset
 start_server() {
   SHELLGATE_LISTEN=127.0.0.1:$PORT SHELLGATE_SSH_LISTEN=127.0.0.1:$SSHPORT SHELLGATE_DATA_DIR=$DIR/data SHELLGATE_SSH_CONFIG=$PWD/$DIR/ssh_config \
@@ -341,6 +361,9 @@ start_server() {
 kill "$PID"; wait "$PID" 2>/dev/null || true
 start_server
 check "login cookie valid after restart" "$(curl -s -b "$CJ" -o /dev/null -w '%{http_code}' "$B/api/me")" 200
+check "original token reconnects after restart" "$(curl -s -H "Authorization: Bearer $PTOK" "$B/api/agent/me" | jq "(d['session']['id'],d['session']['state'],d['session']['controller'],d['grant']['expires_at'])")" "('$PSID', 'running', 'agent', '$(echo "$PG" | jq "d['grant']['expires_at']")')"
+check "local settings survive restart" "$(SHELLGATE_URL=$B SHELLGATE_TOKEN=$PTOK $S exec 'printf "%s:%s" "$PWD" "$PERSISTENT_SETTING"' 2>/dev/null)" "$SHELLDIR:saved"
+check "manual termination survives restart" "$(human "$B/api/sessions/$SID" | jq "d['state']")" terminated
 kill "$PID"; wait "$PID" 2>/dev/null || true
 NEWPW=$(SHELLGATE_DATA_DIR=$DIR/data ./bin/shellgate reset-password | sed 's/.*: //')
 start_server ""   # no fixed password: the freshly generated one is in effect

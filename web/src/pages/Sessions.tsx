@@ -102,7 +102,7 @@ export function Sessions() {
     try { await del(`/api/connections/${encodeURIComponent(c.id)}`); toast("已删除"); load(); } catch (e) { toast(errMsg(e), "err"); }
   };
   const terminate = async (s: Session) => {
-    if (!(await confirm({ title: `终止会话「${s.name}」？`, body: "Shell 会被结束，这个会话上的授权随之失效。", confirmLabel: "终止会话", danger: true }))) return;
+    if (!(await confirm({ title: `终止会话「${s.name}」？`, body: "Shell 会被结束，授权仍按有效期保留。Agent 不会自动恢复手动终止的会话，需要你重新连接；若要停止授权，请撤销授权。", confirmLabel: "终止会话", danger: true }))) return;
     try { await post(`/api/sessions/${encodeURIComponent(s.id)}/terminate`); toast("会话已终止"); load(); } catch (e) { toast(errMsg(e), "err"); }
   };
   const keyName = (id: string) => keys.find((k) => k.id === id)?.name ?? id.slice(0, 12);
@@ -186,7 +186,7 @@ export function Sessions() {
                                 <td className="nowrap">{fmtTime(s.created_at)}</td>
                                 <td className="actions">
                                   <button className="btn sm" onClick={() => nav(`/sessions/${s.id}`)}>打开</button>
-                                  {s.state === "disconnected" && <button className="btn sm" onClick={() => setReconnecting({ session: s, conn: c })}>重新连接</button>}
+                                  {(s.state === "disconnected" || s.state === "terminated") && <button className="btn sm" onClick={() => setReconnecting({ session: s, conn: c })}>重新连接</button>}
                                   {s.state !== "terminated" && <button className="btn sm danger" onClick={() => terminate(s)}>终止</button>}
                                 </td>
                               </tr>
@@ -249,7 +249,6 @@ function SessionStatus({ s }: { s: Session }) {
 
 // SessionSharing: active grants, then who is watching (browser tabs and agents).
 function SessionSharing({ s }: { s: Session }) {
-  if (s.state === "terminated") return <span className="note">-</span>;
   const watching = [s.viewers > 0 ? `${s.viewers} 个页面` : "", s.agent_viewers > 0 ? `${s.agent_viewers} 个 Agent` : ""].filter(Boolean).join("、");
   return (
     <>

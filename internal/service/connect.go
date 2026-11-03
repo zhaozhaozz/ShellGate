@@ -408,16 +408,29 @@ func localUser() string {
 }
 
 func (s *Service) newSession(id, name, connID, connName string, kind model.SessionKind, cols, rows int, local *model.LocalConfig, shellUser string) *session.Session {
-	st := s.policy.Settings()
-	sess := session.New(session.Params{
-		ID: id, Name: name, ConnectionID: connID, ConnectionName: connName, ShellUser: shellUser, Kind: kind, Cols: cols, Rows: rows, Local: local,
-		Limits: session.Limits{RingBytes: st.OutputBufferBytes, OpOutputBytes: st.OpOutputMaxBytes},
-		Sink:   sink{s}, ActiveGrants: s.activeGrantCount,
-	})
+	sess := s.makeSession(model.Session{ID: id, Name: name, ConnectionID: connID, ShellUser: shellUser, Kind: kind, Cols: cols, Rows: rows}, connName, local, nil)
 	s.mu.Lock()
 	s.sessions[id] = sess
 	s.mu.Unlock()
 	return sess
+}
+
+func (s *Service) makeSession(v model.Session, connName string, local *model.LocalConfig, restored *model.Session) *session.Session {
+	st := s.policy.Settings()
+	return session.New(session.Params{
+		ID: v.ID, Name: v.Name, ConnectionID: v.ConnectionID, ConnectionName: connName, ShellUser: v.ShellUser, Kind: v.Kind, Cols: v.Cols, Rows: v.Rows, Local: local,
+		Limits: session.Limits{RingBytes: st.OutputBufferBytes, OpOutputBytes: st.OpOutputMaxBytes},
+		Sink:   sink{s: s, local: local}, ActiveGrants: s.activeGrantCount, Restored: restored,
+	})
+}
+
+// persistSession waits for the ordered writer before returning a durable
+// session or grant to the caller, without blocking from a session callback.
+func (s *Service) persistSession(sess *session.Session) error {
+	v, local := sess.View(), sess.LocalConfig()
+	done := make(chan error, 1)
+	s.work <- func() { done <- s.store.PutSession(v, local) }
+	return <-done
 }
 
 // OpenLocal starts an ad-hoc local shell session.
@@ -435,6 +448,10 @@ func (s *Service) OpenLocal(in OpenInput) (model.Session, error) {
 	}
 	sess := s.newSession(secret.RandomID("ses_"), name, "", "", model.KindLocal, in.Cols, in.Rows, in.Local, localUser())
 	sess.Attach(b)
+	if err := s.persistSession(sess); err != nil {
+		sess.Terminate()
+		return model.Session{}, err
+	}
 	s.Audit(model.AuditEvent{Type: "session.create", SessionID: sess.ID(), Agent: "human", Detail: map[string]any{"kind": "local", "shell": in.Local.Shell}})
 	return sess.View(), nil
 }
@@ -459,24 +476,34 @@ func (s *Service) OpenFromConnection(connID string, in OpenInput) (ConnectResult
 		}
 		sess := s.newSession(secret.RandomID("ses_"), name, c.ID, c.Name, model.KindLocal, in.Cols, in.Rows, c.Local, localUser())
 		sess.Attach(b)
+		if err := s.persistSession(sess); err != nil {
+			sess.Terminate()
+			return ConnectResult{}, err
+		}
 		v := sess.View()
 		s.Audit(model.AuditEvent{Type: "session.create", SessionID: v.ID, Agent: "human", Detail: map[string]any{"kind": "local", "connection": c.ID}})
 		return ConnectResult{Session: &v}, nil
 	}
 	sess := s.newSession(secret.RandomID("ses_"), name, c.ID, c.Name, model.KindSSH, in.Cols, in.Rows, nil, c.SSH.User)
+	if err := s.persistSession(sess); err != nil {
+		return ConnectResult{}, err
+	}
 	s.Audit(model.AuditEvent{Type: "session.create", SessionID: sess.ID(), Agent: "human", Detail: map[string]any{"kind": "ssh", "connection": c.ID, "target": fmt.Sprintf("%s@%s:%d", c.SSH.User, c.SSH.Host, c.SSH.Port)}})
 	return s.startSSHAttempt(sess, c, in.Credential)
 }
 
 // Reconnect re-establishes a disconnected session under the same id.
 func (s *Service) Reconnect(sessionID string, cred *model.Credential) (ConnectResult, error) {
+	lock := s.connectLock(sessionID)
+	lock.Lock()
+	defer lock.Unlock()
 	sess, err := s.Session(sessionID)
 	if err != nil {
 		return ConnectResult{}, err
 	}
 	v := sess.View()
-	if v.State != model.SessionDisconnected {
-		return ConnectResult{}, errf(409, "invalid", "只有断开的会话可以重新连接")
+	if err := sess.BeginReconnect(true); err != nil {
+		return ConnectResult{}, errf(409, "invalid", "只有断开或终止的会话可以重新连接")
 	}
 	if v.Kind == model.KindLocal {
 		var lc model.LocalConfig
@@ -490,22 +517,126 @@ func (s *Service) Reconnect(sessionID string, cred *model.Credential) (ConnectRe
 		}
 		b, err := term.StartLocal(term.LocalOptions{Shell: lc.Shell, Dir: lc.Dir, Env: lc.Env, Cols: v.Cols, Rows: v.Rows})
 		if err != nil {
+			sess.Fail(err.Error())
 			return ConnectResult{}, errf(400, "invalid", "start shell: %v", err)
 		}
-		sess.Attach(b)
+		if !sess.Attach(b) {
+			return ConnectResult{}, errf(409, "session_not_running", "会话已被用户终止")
+		}
+		if err := s.persistSession(sess); err != nil {
+			return ConnectResult{}, err
+		}
 		nv := sess.View()
 		return ConnectResult{Session: &nv}, nil
 	}
 	c, err := s.GetConnection(v.ConnectionID)
 	if err != nil {
+		sess.Fail("原连接配置已删除，无法重连")
 		return ConnectResult{}, errf(409, "invalid", "原连接配置已删除，无法重连")
 	}
+	if c.Kind != v.Kind || c.SSH == nil {
+		sess.Fail("原连接类型已更改，无法重连")
+		return ConnectResult{}, errf(409, "invalid", "原连接类型已更改，无法重连")
+	}
 	return s.startSSHAttempt(sess, c, cred)
+}
+
+// dialSessionSSH shares credential, jump-host and proxy resolution between
+// human connects and non-interactive reconnects. A nil interactor never
+// accepts a new host key or answers a secret challenge.
+func (s *Service) dialSessionSSH(ctx context.Context, sess *session.Session, c model.Connection, provided *model.Credential, interactor term.Interactor, logf func(string, ...any)) (term.Backend, error) {
+	if c.Kind != model.KindSSH || c.SSH == nil {
+		return nil, errors.New("原连接类型已更改，无法重连")
+	}
+	cred, err := s.loadCredential(c.ID)
+	if err != nil {
+		return nil, err
+	}
+	if provided != nil {
+		if provided.Password != "" {
+			cred.Password = provided.Password
+		}
+		if provided.PrivateKey != "" {
+			cred.PrivateKey = provided.PrivateKey
+		}
+		if provided.Passphrase != "" {
+			cred.Passphrase = provided.Passphrase
+		}
+	}
+	v := sess.View()
+	opts := term.SSHOptions{
+		Host: c.SSH.Host, Port: c.SSH.Port, User: c.SSH.User,
+		Password: cred.Password, PrivateKey: cred.PrivateKey, Passphrase: cred.Passphrase,
+		Cols: v.Cols, Rows: v.Rows, KnownHosts: filepath.Join(s.cfg.DataDir, "known_hosts"), Interactor: interactor,
+		Log: func(line string) { logf("%s", line) },
+	}
+	// Key precedence: provided/saved credential > managed key pair > a
+	// key file on the ShellGate host (ssh_config IdentityFile).
+	var fallbackKey model.KeyMaterial
+	if opts.PrivateKey == "" && c.SSH.KeyID != "" {
+		if km, kerr := s.keyMaterial(c.SSH.KeyID); kerr == nil {
+			opts.PrivateKey, fallbackKey = km.PrivateKey, km
+			if opts.Passphrase == "" {
+				opts.Passphrase = km.Passphrase
+			}
+		} else {
+			s.logger.Warn("managed key unavailable", "key", c.SSH.KeyID, "err", kerr)
+		}
+	}
+	if opts.PrivateKey == "" && c.SSH.IdentityFile != "" {
+		opts.IdentityFile = c.SSH.IdentityFile
+	}
+	var jumps []term.JumpHost
+	err = nil
+	if len(c.SSH.JumpIDs) > 0 {
+		var names []string
+		if jumps, names, err = s.jumpsFromConnections(c.SSH.JumpIDs); err == nil {
+			logf("跳板：%s", strings.Join(names, " → "))
+		} else {
+			logf("跳板不可用：%v", err)
+		}
+	} else if jumps, err = s.resolveJumps(c.SSH.ProxyJump, *c.SSH, fallbackKey); err == nil {
+		if len(jumps) > 0 {
+			logf("ProxyJump %q 解析为 %d 跳", c.SSH.ProxyJump, len(jumps))
+		}
+	} else {
+		logf("ProxyJump 解析失败：%v", err)
+	}
+	opts.Jumps = jumps
+	if err == nil {
+		var via string
+		if opts.Proxy, via, err = s.proxyFor(c); err != nil {
+			logf("代理不可用：%v", err)
+		} else if opts.Proxy != nil {
+			first := "目标"
+			if len(jumps) > 0 {
+				first = "第一个跳板"
+			}
+			logf("经%s连接%s", via, first)
+		} else if c.SSH.ProxyID == model.ProxyDirect {
+			logf("该连接设置为不使用代理")
+		}
+	}
+	var b term.Backend
+	var fp string
+	if err == nil {
+		b, fp, err = term.DialSSH(ctx, opts)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	if fp != "" && c.SSH.HostKey != fp {
+		c.SSH.HostKey = fp
+		_ = s.store.PutConnection(c, nil)
+	}
+	return b, nil
 }
 
 func (s *Service) startSSHAttempt(sess *session.Session, c model.Connection, provided *model.Credential) (ConnectResult, error) {
 	cred, err := s.loadCredential(c.ID)
 	if err != nil {
+		sess.Fail(err.Error())
 		return ConnectResult{}, err
 	}
 	if provided != nil {
@@ -524,7 +655,6 @@ func (s *Service) startSSHAttempt(sess *session.Session, c model.Connection, pro
 	s.mu.Lock()
 	s.attempts[a.id] = a
 	s.mu.Unlock()
-	v := sess.View()
 	a.logf("连接「%s」：%s@%s:%d", c.Name, c.SSH.User, c.SSH.Host, c.SSH.Port)
 	switch {
 	case provided != nil && (provided.Password != "" || provided.PrivateKey != ""):
@@ -540,64 +670,7 @@ func (s *Service) startSSHAttempt(sess *session.Session, c model.Connection, pro
 	}
 	go func() {
 		defer cancel()
-		opts := term.SSHOptions{
-			Host: c.SSH.Host, Port: c.SSH.Port, User: c.SSH.User,
-			Password: cred.Password, PrivateKey: cred.PrivateKey, Passphrase: cred.Passphrase,
-			Cols: v.Cols, Rows: v.Rows, KnownHosts: filepath.Join(s.cfg.DataDir, "known_hosts"), Interactor: a,
-			Log: func(line string) { a.logf("%s", line) },
-		}
-		// Key precedence: provided/saved credential > managed key pair > a
-		// key file on the ShellGate host (ssh_config IdentityFile).
-		var fallbackKey model.KeyMaterial
-		if opts.PrivateKey == "" && c.SSH.KeyID != "" {
-			if km, kerr := s.keyMaterial(c.SSH.KeyID); kerr == nil {
-				opts.PrivateKey, fallbackKey = km.PrivateKey, km
-				if opts.Passphrase == "" {
-					opts.Passphrase = km.Passphrase
-				}
-			} else {
-				s.logger.Warn("managed key unavailable", "key", c.SSH.KeyID, "err", kerr)
-			}
-		}
-		if opts.PrivateKey == "" && c.SSH.IdentityFile != "" {
-			opts.IdentityFile = c.SSH.IdentityFile
-		}
-		var jumps []term.JumpHost
-		var err error
-		if len(c.SSH.JumpIDs) > 0 {
-			var names []string
-			if jumps, names, err = s.jumpsFromConnections(c.SSH.JumpIDs); err == nil {
-				a.logf("跳板：%s", strings.Join(names, " → "))
-			} else {
-				a.logf("跳板不可用：%v", err)
-			}
-		} else if jumps, err = s.resolveJumps(c.SSH.ProxyJump, *c.SSH, fallbackKey); err == nil {
-			if len(jumps) > 0 {
-				a.logf("ProxyJump %q 解析为 %d 跳", c.SSH.ProxyJump, len(jumps))
-			}
-		} else {
-			a.logf("ProxyJump 解析失败：%v", err)
-		}
-		opts.Jumps = jumps
-		if err == nil {
-			var via string
-			if opts.Proxy, via, err = s.proxyFor(c); err != nil {
-				a.logf("代理不可用：%v", err)
-			} else if opts.Proxy != nil {
-				first := "目标"
-				if len(jumps) > 0 {
-					first = "第一个跳板"
-				}
-				a.logf("经%s连接%s", via, first)
-			} else if c.SSH.ProxyID == model.ProxyDirect {
-				a.logf("该连接设置为不使用代理")
-			}
-		}
-		var b term.Backend
-		var fp string
-		if err == nil {
-			b, fp, err = term.DialSSH(ctx, opts)
-		}
+		b, err := s.dialSessionSSH(ctx, sess, c, provided, a, a.logf)
 		if err != nil {
 			a.logf("连接失败：%v", err)
 			sess.Fail(err.Error())
@@ -605,11 +678,14 @@ func (s *Service) startSSHAttempt(sess *session.Session, c model.Connection, pro
 			a.events <- attemptEvent{err: err}
 			return
 		}
-		if fp != "" && c.SSH.HostKey != fp {
-			c.SSH.HostKey = fp
-			_ = s.store.PutConnection(c, nil)
+		if !sess.Attach(b) {
+			a.events <- attemptEvent{err: errors.New("会话已被用户终止")}
+			return
 		}
-		sess.Attach(b)
+		if err := s.persistSession(sess); err != nil {
+			a.events <- attemptEvent{err: err}
+			return
+		}
 		a.logf("会话 %s 已就绪", sess.ID())
 		nv := sess.View()
 		a.events <- attemptEvent{session: &nv}
@@ -714,6 +790,9 @@ func (s *Service) TerminateSession(id string) (model.Session, error) {
 		return model.Session{}, err
 	}
 	sess.Terminate()
+	if err := s.persistSession(sess); err != nil {
+		return model.Session{}, err
+	}
 	s.publish(Event{Kind: "grant", SessionID: id})
 	return sess.View(), nil
 }
@@ -729,6 +808,9 @@ func (s *Service) SetController(id string, c model.Controller) (model.Session, e
 	if err := sess.SetController(c); err != nil {
 		return sess.View(), mapSessionErr(err)
 	}
+	if err := s.persistSession(sess); err != nil {
+		return model.Session{}, err
+	}
 	return sess.View(), nil
 }
 
@@ -738,6 +820,9 @@ func (s *Service) SetSensitive(id string, on bool) (model.Session, error) {
 		return model.Session{}, err
 	}
 	sess.SetSensitive(on)
+	if err := s.persistSession(sess); err != nil {
+		return model.Session{}, err
+	}
 	return sess.View(), nil
 }
 

@@ -51,7 +51,7 @@ export function ControlPanel({ session, onSession, onReconnect, onTerminate }: {
           {session.state === "disconnected" && <button className="btn primary" disabled={busy} onClick={onReconnect}>重新连接</button>}
           {session.state !== "terminated" && <button className="btn danger" disabled={busy} onClick={onTerminate}>终止会话</button>}
         </div>
-        <span className="hint">中断只影响当前前台程序；终止会结束整个 Shell，授权随之失效。</span>
+        <span className="hint">中断只影响当前前台程序；终止会结束整个 Shell，授权仍保留，需要你重新连接后才能继续使用。</span>
       </div>
       {session.error && session.state !== "disconnected" && <div className="err">{session.error}</div>}
     </div>

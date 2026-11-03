@@ -107,9 +107,10 @@ type Service struct {
 	logger    *slog.Logger
 	version   string
 
-	mu       sync.RWMutex
-	sessions map[string]*session.Session
-	attempts map[string]*attempt
+	mu           sync.RWMutex
+	sessions     map[string]*session.Session
+	attempts     map[string]*attempt
+	connectLocks sync.Map // session id -> *sync.Mutex; one dial per session
 
 	subMu sync.Mutex
 	subs  map[chan Event]struct{}
@@ -152,7 +153,9 @@ func New(cfg config.Config, st *store.Store, box *secret.Box, version string, lo
 	if perr != nil {
 		logger.Error("stored command policy is invalid; using the built-in default", "err", perr)
 	}
-	_ = st.MarkAllSessionsEnded()
+	if err := st.MarkSessionsDisconnected(); err != nil {
+		return nil, err
+	}
 	s := &Service{
 		cfg: cfg, store: st, box: box, policy: eng, policyErr: errString(perr), logger: logger, version: version,
 		sessions: map[string]*session.Session{}, attempts: map[string]*attempt{}, subs: map[chan Event]struct{}{},
@@ -209,10 +212,13 @@ func (s *Service) housekeeping() {
 
 // ---- session sink ----
 
-type sink struct{ s *Service }
+type sink struct {
+	s     *Service
+	local *model.LocalConfig
+}
 
 func (k sink) SessionChanged(v model.Session) {
-	k.s.async(func() { _ = k.s.store.PutSession(v) })
+	k.s.async(func() { _ = k.s.store.PutSession(v, k.local) })
 	k.s.recordStartDir(v)
 	k.s.publish(Event{Kind: "session", ID: v.ID, SessionID: v.ID})
 }
@@ -396,24 +402,18 @@ func (s *Service) Logout(tok string) {
 
 // ---- agent authentication ----
 
-func grantStatus(g *model.Grant, sessState model.SessionState, now time.Time) string {
+func grantStatus(g *model.Grant, now time.Time) string {
 	switch {
 	case g.RevokedAt != nil:
 		return "revoked"
-	case g.ExpiresAt != nil && g.ExpiresAt.Before(now):
+	case g.ExpiresAt != nil && !now.Before(*g.ExpiresAt):
 		return "expired"
-	case sessState == model.SessionTerminated || sessState == "":
-		return "session_ended"
 	}
 	return "active"
 }
 
 func (s *Service) decorateGrant(g *model.Grant) {
-	st := model.SessionState("")
-	if sess := s.session(g.SessionID); sess != nil {
-		st = sess.State()
-	}
-	g.Status = grantStatus(g, st, time.Now())
+	g.Status = grantStatus(g, time.Now())
 }
 
 // AuthenticateAgent resolves a bearer token to an active grant.
@@ -476,7 +476,7 @@ func (s *Service) activeGrantCount(sessionID string) int {
 	now := time.Now()
 	n := 0
 	for i := range grants {
-		if grantStatus(&grants[i], model.SessionRunning, now) == "active" {
+		if grantStatus(&grants[i], now) == "active" {
 			n++
 		}
 	}
@@ -495,7 +495,32 @@ func (s *Service) Session(id string) (*session.Session, error) {
 	if sess := s.session(id); sess != nil {
 		return sess, nil
 	}
-	return nil, ErrNotFound
+	v, cfg, err := s.store.GetSession(id)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	connName := ""
+	if v.ConnectionID != "" {
+		if c, err := s.GetConnection(v.ConnectionID); err == nil {
+			connName = c.Name
+			if v.ShellUser == "" && c.SSH != nil {
+				v.ShellUser = c.SSH.User
+			}
+		}
+	} else if v.Kind == model.KindLocal && v.ShellUser == "" {
+		v.ShellUser = localUser()
+	}
+	sess := s.makeSession(v, connName, cfg.Local, &v)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if existing := s.sessions[id]; existing != nil {
+		return existing, nil
+	}
+	s.sessions[id] = sess
+	return sess, nil
 }
 
 func (s *Service) ListSessions(includeEnded bool) ([]model.Session, error) {
@@ -505,16 +530,6 @@ func (s *Service) ListSessions(includeEnded bool) ([]model.Session, error) {
 		live = append(live, sess.View())
 	}
 	s.mu.RUnlock()
-	sort.Slice(live, func(i, j int) bool { return live[i].CreatedAt.After(live[j].CreatedAt) })
-	if !includeEnded {
-		out := live[:0]
-		for _, v := range live {
-			if v.State != model.SessionTerminated {
-				out = append(out, v)
-			}
-		}
-		return out, nil
-	}
 	seen := map[string]bool{}
 	for _, v := range live {
 		seen[v.ID] = true
@@ -525,8 +540,18 @@ func (s *Service) ListSessions(includeEnded bool) ([]model.Session, error) {
 	}
 	for _, h := range hist {
 		if !seen[h.ID] {
+			h.ActiveGrants = s.activeGrantCount(h.ID)
 			live = append(live, h)
 		}
+	}
+	if !includeEnded {
+		out := live[:0]
+		for _, v := range live {
+			if v.State != model.SessionTerminated {
+				out = append(out, v)
+			}
+		}
+		live = out
 	}
 	sort.Slice(live, func(i, j int) bool { return live[i].CreatedAt.After(live[j].CreatedAt) })
 	return live, nil
@@ -544,7 +569,7 @@ func (s *Service) findOp(opID string) (*session.Session, model.Op, error) {
 	return nil, model.Op{}, ErrNotFound
 }
 
-// Shutdown terminates every live session (process exit).
+// Shutdown disconnects live shells, retaining resumable session records.
 func (s *Service) Shutdown(ctx context.Context) {
 	s.mu.RLock()
 	list := make([]*session.Session, 0, len(s.sessions))
@@ -553,7 +578,7 @@ func (s *Service) Shutdown(ctx context.Context) {
 	}
 	s.mu.RUnlock()
 	for _, sess := range list {
-		sess.Terminate()
+		sess.Disconnect()
 	}
 	// Give the writer a moment to flush audit rows.
 	done := make(chan struct{})

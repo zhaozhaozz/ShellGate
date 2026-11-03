@@ -1,11 +1,51 @@
 package store
 
 import (
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/self/shellgate/internal/model"
 )
+
+func TestSessionResumeMigrationAndRestart(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	// Databases from before resume settings have no such column.
+	if _, err := st.db.Exec(`ALTER TABLE sessions DROP COLUMN resume_config`); err != nil {
+		t.Fatal(err)
+	}
+	now := ts(time.Now())
+	if _, err := st.db.Exec(`INSERT INTO sessions(id,name,kind,target,state,created_at) VALUES('legacy','old','local','bash','running',?)`, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.migrate(); err != nil {
+		t.Fatal(err)
+	}
+	lc := &model.LocalConfig{Shell: "/bin/bash", Dir: "/srv/project", Env: map[string]string{"MODE": "test"}}
+	for _, state := range []model.SessionState{model.SessionRunning, model.SessionTerminated} {
+		v := model.Session{ID: string(state), Name: "persistent", Kind: model.KindLocal, State: state, Controller: model.ControlAgent, ShellUser: "operator", Cols: 93, Rows: 28, CreatedAt: time.Now()}
+		if err := st.PutSession(v, lc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.MarkSessionsDisconnected(); err != nil {
+		t.Fatal(err)
+	}
+	v, cfg, err := st.GetSession("running")
+	if err != nil || v.State != model.SessionDisconnected || v.Controller != model.ControlAgent || v.ShellUser != "operator" || v.Cols != 93 || v.Rows != 28 || !reflect.DeepEqual(cfg.Local, lc) {
+		t.Fatalf("resume record = %+v, %+v, %v", v, cfg, err)
+	}
+	if v, _, err := st.GetSession("terminated"); err != nil || v.State != model.SessionTerminated {
+		t.Fatalf("human termination changed: %+v, %v", v, err)
+	}
+	if v, _, err := st.GetSession("legacy"); err != nil || v.State != model.SessionDisconnected || v.Controller != model.ControlHuman {
+		t.Fatalf("legacy defaults = %+v, %v", v, err)
+	}
+}
 
 // TestMigrateConnectionProxies upgrades a database that stored the proxy URL
 // on the connection (and its sealed password in proxy_credential).

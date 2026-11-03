@@ -254,6 +254,9 @@ func (s *Service) CreateGrant(in GrantInput) (GrantResult, error) {
 	if v.State == model.SessionTerminated {
 		return GrantResult{}, errf(409, "invalid", "会话已终止")
 	}
+	if err := s.persistSession(sess); err != nil {
+		return GrantResult{}, err
+	}
 	in.AgentName = strings.TrimSpace(in.AgentName)
 	if in.AgentName == "" {
 		// One-click creation: name the grant after its position in the session.

@@ -1,7 +1,6 @@
 // Package store persists configuration, grants, policy rules, session history,
-// op history and the audit log in one SQLite database. Live terminal state
-// (buffers, control ownership) is deliberately not persisted: it belongs to
-// the session manager and dies with the process.
+// op history and the audit log in one SQLite database. Resume settings and
+// input ownership survive restarts; terminal buffers and processes do not.
 package store
 
 import (
@@ -96,6 +95,9 @@ CREATE INDEX IF NOT EXISTS audit_session ON audit(session_id, ts);
 		return err
 	}
 	if _, err := s.db.Exec(`UPDATE grants SET execution_mode=CASE WHEN require_approval=1 THEN 'ask' ELSE 'policy' END WHERE execution_mode=''`); err != nil {
+		return err
+	}
+	if err := s.addColumn("sessions", "resume_config", "TEXT NOT NULL DEFAULT '{}'"); err != nil {
 		return err
 	}
 	return s.migrateConnectionProxies()
@@ -564,41 +566,84 @@ func (s *Store) DeleteConnection(id string) error {
 	return s.DeleteConnectionPolicy(id)
 }
 
-// ---- sessions (history only) ----
+// ---- sessions ----
 
-func (s *Store) PutSession(sess model.Session) error {
-	_, err := s.db.Exec(`INSERT INTO sessions(id,name,connection_id,kind,target,state,created_at,ended_at) VALUES(?,?,?,?,?,?,?,?)
-		ON CONFLICT(id) DO UPDATE SET name=excluded.name, state=excluded.state, target=excluded.target, ended_at=excluded.ended_at`,
-		sess.ID, sess.Name, sess.ConnectionID, sess.Kind, sess.Target, sess.State, ts(sess.CreatedAt), tsp(sess.EndedAt))
+// SessionConfig contains only the settings needed to open a fresh shell.
+// It is never included in agent responses; local environment values stay here.
+type SessionConfig struct {
+	Local      *model.LocalConfig `json:"local,omitempty"`
+	ShellUser  string             `json:"shell_user"`
+	Controller model.Controller   `json:"controller"`
+	Cols       int                `json:"cols"`
+	Rows       int                `json:"rows"`
+}
+
+func (s *Store) PutSession(sess model.Session, local *model.LocalConfig) error {
+	controller := sess.Controller
+	if sess.Sensitive {
+		controller = model.ControlHuman
+	}
+	cfg, err := json.Marshal(SessionConfig{Local: local, ShellUser: sess.ShellUser, Controller: controller, Cols: sess.Cols, Rows: sess.Rows})
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`INSERT INTO sessions(id,name,connection_id,kind,target,state,created_at,ended_at,resume_config) VALUES(?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET name=excluded.name, state=excluded.state, target=excluded.target, ended_at=excluded.ended_at, resume_config=excluded.resume_config`,
+		sess.ID, sess.Name, sess.ConnectionID, sess.Kind, sess.Target, sess.State, ts(sess.CreatedAt), tsp(sess.EndedAt), string(cfg))
 	return err
 }
 
+const sessionCols = `id,name,connection_id,kind,target,state,created_at,ended_at,resume_config`
+
+func scanSession(r scanner) (model.Session, SessionConfig, error) {
+	var x model.Session
+	var cfg SessionConfig
+	var conn, ended sql.NullString
+	var created, raw string
+	if err := r.Scan(&x.ID, &x.Name, &conn, &x.Kind, &x.Target, &x.State, &created, &ended, &raw); err != nil {
+		return x, cfg, err
+	}
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return x, cfg, err
+	}
+	x.ConnectionID, x.CreatedAt, x.EndedAt = conn.String, mustTS(created), parseTS(ended)
+	x.ShellUser, x.Controller, x.Cols, x.Rows = cfg.ShellUser, cfg.Controller, cfg.Cols, cfg.Rows
+	if x.Controller == "" {
+		x.Controller = model.ControlHuman
+	}
+	x.Mode = model.ModeCommand
+	return x, cfg, nil
+}
+
+func (s *Store) GetSession(id string) (model.Session, SessionConfig, error) {
+	x, cfg, err := scanSession(s.db.QueryRow(`SELECT `+sessionCols+` FROM sessions WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return x, cfg, err
+}
+
 func (s *Store) ListSessions() ([]model.Session, error) {
-	rows, err := s.db.Query(`SELECT id,name,connection_id,kind,target,state,created_at,ended_at FROM sessions ORDER BY created_at DESC LIMIT 500`)
+	rows, err := s.db.Query(`SELECT ` + sessionCols + ` FROM sessions ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []model.Session
 	for rows.Next() {
-		var x model.Session
-		var conn sql.NullString
-		var created string
-		var ended sql.NullString
-		if err := rows.Scan(&x.ID, &x.Name, &conn, &x.Kind, &x.Target, &x.State, &created, &ended); err != nil {
+		x, _, err := scanSession(rows)
+		if err != nil {
 			return nil, err
 		}
-		x.ConnectionID = conn.String
-		x.CreatedAt = mustTS(created)
-		x.EndedAt = parseTS(ended)
 		out = append(out, x)
 	}
 	return out, rows.Err()
 }
 
-// MarkAllSessionsEnded closes leftover records from a previous process.
-func (s *Store) MarkAllSessionsEnded() error {
-	_, err := s.db.Exec(`UPDATE sessions SET state='terminated', ended_at=COALESCE(ended_at, ?) WHERE state IN ('starting','running','disconnected')`, ts(time.Now()))
+// MarkSessionsDisconnected preserves resumable sessions across a restart.
+// An explicit human termination remains terminated.
+func (s *Store) MarkSessionsDisconnected() error {
+	_, err := s.db.Exec(`UPDATE sessions SET state='disconnected', ended_at=NULL WHERE state IN ('starting','running','disconnected')`)
 	return err
 }
 

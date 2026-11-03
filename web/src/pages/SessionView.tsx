@@ -75,7 +75,7 @@ export function SessionView() {
     try { setSession(await post<Session>(`/api/sessions/${encodeURIComponent(id)}/control`, { action: "take" })); toast("已接管"); } catch (e) { toast(errMsg(e), "err"); }
   };
   const terminate = async () => {
-    if (!(await confirm({ title: "终止整个会话？", body: "Shell 进程会被结束，这个会话上的所有授权随之失效。", confirmLabel: "终止会话", danger: true }))) return;
+    if (!(await confirm({ title: "终止整个会话？", body: "Shell 进程会被结束，授权仍按有效期保留。Agent 不会自动恢复手动终止的会话，需要你重新连接；若要停止授权，请撤销授权。", confirmLabel: "终止会话", danger: true }))) return;
     try { setSession(await post<Session>(`/api/sessions/${encodeURIComponent(id)}/terminate`)); toast("会话已终止"); } catch (e) { toast(errMsg(e), "err"); }
   };
   // One-click grant: defaults apply (observe+exec+assist, no expiry); the
@@ -129,11 +129,11 @@ export function SessionView() {
 
       {/* End states go above the terminal: below it they fall off the screen. */}
       {session?.state === "terminated" && (
-        <div className="warn session-notice">会话已终止：Shell 已结束，这个会话上的授权都已失效。<button className="btn link" onClick={() => nav("/sessions")}>返回会话列表</button></div>
+        <div className="warn session-notice">会话已终止：授权仍按有效期保留，Agent 不会自动重连。<button className="btn link" onClick={() => setReconnecting(true)}>重新连接</button><button className="btn link" onClick={() => nav("/sessions")}>返回会话列表</button></div>
       )}
       {session?.state === "disconnected" && (
         <div className="warn session-notice">
-          <span>连接已断开{session.error ? `：${session.error}` : "。"}重新连接会启动新的 Shell，授权保持不变。</span>
+          <span>连接已断开{session.error ? `：${session.error}` : "。"}授权保持有效，Agent 再次访问时自动重连。重连会启动新的 Shell。</span>
           <button className="btn sm primary" onClick={() => setReconnecting(true)}>重新连接</button>
         </div>
       )}

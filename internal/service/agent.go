@@ -14,10 +14,15 @@ import (
 
 // agentSession checks that the principal is an agent whose grant covers the
 // session and the capability.
-func (s *Service) agentSession(p Principal, sessionID string, cap model.Capability) (*session.Session, error) {
+func (s *Service) agentSession(p *Principal, sessionID string, cap model.Capability) (*session.Session, error) {
 	if p.Grant == nil {
 		return nil, errf(401, "unauthorized", "agent token required")
 	}
+	fresh, err := s.PrincipalForGrant(p.Grant.ID)
+	if err != nil {
+		return nil, err
+	}
+	p.Grant = fresh.Grant
 	if sessionID != "" && p.Grant.SessionID != sessionID {
 		// Same message as not-found so agents cannot probe other sessions.
 		return nil, errf(404, "not_found", "session not found or not authorized")
@@ -25,9 +30,21 @@ func (s *Service) agentSession(p Principal, sessionID string, cap model.Capabili
 	if !p.Grant.Has(cap) {
 		return nil, errf(403, "capability_missing", "该授权不包含能力 %q", cap)
 	}
-	sess := s.session(p.Grant.SessionID)
-	if sess == nil {
+	sess, err := s.Session(p.Grant.SessionID)
+	if err != nil {
 		return nil, errf(404, "not_found", "session not found or not authorized")
+	}
+	if err := s.reconnectForAgent(sess, *p); err != nil {
+		return nil, err
+	}
+	// A dial may outlast the grant or overlap a capability edit/revocation.
+	fresh, err = s.PrincipalForGrant(p.Grant.ID)
+	if err != nil {
+		return nil, err
+	}
+	p.Grant = fresh.Grant
+	if !p.Grant.Has(cap) {
+		return nil, errf(403, "capability_missing", "该授权不包含能力 %q", cap)
 	}
 	return sess, nil
 }
@@ -66,7 +83,7 @@ type MeResult struct {
 }
 
 func (s *Service) AgentMe(p Principal) (MeResult, error) {
-	sess, err := s.agentSession(p, "", model.CapObserve)
+	sess, err := s.agentSession(&p, "", model.CapObserve)
 	if err != nil {
 		return MeResult{}, err
 	}
@@ -74,7 +91,7 @@ func (s *Service) AgentMe(p Principal) (MeResult, error) {
 }
 
 func (s *Service) AgentSession(p Principal, id string) (model.Session, error) {
-	sess, err := s.agentSession(p, id, model.CapObserve)
+	sess, err := s.agentSession(&p, id, model.CapObserve)
 	if err != nil {
 		return model.Session{}, err
 	}
@@ -126,7 +143,7 @@ func (s *Service) ReadOutput(ctx context.Context, sess *session.Session, offset 
 }
 
 func (s *Service) AgentReadOutput(ctx context.Context, p Principal, id string, offset int64, max int, wait time.Duration, strip bool) (OutputResult, error) {
-	sess, err := s.agentSession(p, id, model.CapObserve)
+	sess, err := s.agentSession(&p, id, model.CapObserve)
 	if err != nil {
 		return OutputResult{}, err
 	}
@@ -141,7 +158,7 @@ type ExecInput struct {
 
 // AgentExec submits a command in command-review mode.
 func (s *Service) AgentExec(p Principal, id string, in ExecInput) (model.Op, error) {
-	sess, err := s.agentSession(p, id, model.CapExec)
+	sess, err := s.agentSession(&p, id, model.CapExec)
 	if err != nil {
 		return model.Op{}, err
 	}
@@ -188,7 +205,7 @@ func (s *Service) connectionPolicyOf(sess *session.Session) (model.ConnectionPol
 }
 
 func (s *Service) AgentOp(p Principal, opID string) (model.Op, error) {
-	sess, err := s.agentSession(p, "", model.CapObserve)
+	sess, err := s.agentSession(&p, "", model.CapObserve)
 	if err != nil {
 		return model.Op{}, err
 	}
@@ -249,7 +266,7 @@ func dropEcho(txt, command string) string {
 }
 
 func (s *Service) AgentOpOutput(p Principal, opID string, strip bool) (OpOutputResult, error) {
-	sess, err := s.agentSession(p, "", model.CapObserve)
+	sess, err := s.agentSession(&p, "", model.CapObserve)
 	if err != nil {
 		return OpOutputResult{}, err
 	}
@@ -257,7 +274,7 @@ func (s *Service) AgentOpOutput(p Principal, opID string, strip bool) (OpOutputR
 }
 
 func (s *Service) AgentWaitOp(ctx context.Context, p Principal, opID string, timeout time.Duration) (model.Op, error) {
-	sess, err := s.agentSession(p, "", model.CapObserve)
+	sess, err := s.agentSession(&p, "", model.CapObserve)
 	if err != nil {
 		return model.Op{}, err
 	}
@@ -271,7 +288,7 @@ func (s *Service) AgentWaitOp(ctx context.Context, p Principal, opID string, tim
 }
 
 func (s *Service) AgentCancelOp(p Principal, opID string) (model.Op, error) {
-	sess, err := s.agentSession(p, "", model.CapObserve)
+	sess, err := s.agentSession(&p, "", model.CapObserve)
 	if err != nil {
 		return model.Op{}, err
 	}
@@ -284,7 +301,7 @@ func (s *Service) AgentCancelOp(p Principal, opID string) (model.Op, error) {
 }
 
 func (s *Service) AgentInterrupt(p Principal, id string) error {
-	sess, err := s.agentSession(p, id, model.CapExec)
+	sess, err := s.agentSession(&p, id, model.CapExec)
 	if err != nil {
 		return err
 	}
@@ -303,7 +320,7 @@ type InteractInput struct {
 // AgentInteract asks to enter interactive mode. Policy decides allow/ask/deny
 // for the *entry*; keystrokes inside the window are not individually reviewed.
 func (s *Service) AgentInteract(p Principal, id string, in InteractInput) (model.Op, error) {
-	sess, err := s.agentSession(p, id, model.CapInteract)
+	sess, err := s.agentSession(&p, id, model.CapInteract)
 	if err != nil {
 		return model.Op{}, err
 	}
@@ -333,7 +350,7 @@ func (s *Service) AgentInteract(p Principal, id string, in InteractInput) (model
 }
 
 func (s *Service) AgentEndInteract(p Principal, id string) (model.Session, error) {
-	sess, err := s.agentSession(p, id, model.CapInteract)
+	sess, err := s.agentSession(&p, id, model.CapInteract)
 	if err != nil {
 		return model.Session{}, err
 	}
@@ -344,7 +361,7 @@ func (s *Service) AgentEndInteract(p Principal, id string) (model.Session, error
 }
 
 func (s *Service) AgentInput(p Principal, id string, data []byte) error {
-	sess, err := s.agentSession(p, id, model.CapInteract)
+	sess, err := s.agentSession(&p, id, model.CapInteract)
 	if err != nil {
 		return err
 	}
@@ -362,7 +379,7 @@ type AssistInput struct {
 // AgentAssist asks the human to handle a manual step. The op waits until the
 // human resolves it; the agent only ever learns "done".
 func (s *Service) AgentAssist(p Principal, id string, in AssistInput) (model.Op, error) {
-	sess, err := s.agentSession(p, id, model.CapAssist)
+	sess, err := s.agentSession(&p, id, model.CapAssist)
 	if err != nil {
 		return model.Op{}, err
 	}

@@ -76,6 +76,7 @@ const (
 	RuleUnknown
 	RuleSharedShell
 	RuleHiddenTarget
+	RuleReconnect
 	ruleCount
 )
 
@@ -92,6 +93,7 @@ var rules = [ruleCount]string{
 	RuleUnknown:      "结果为 unknown 表示命令可能执行了也可能没有，有副作用的命令重复之前先确认状态；输出为空不代表成功，要看退出码。",
 	RuleSharedShell:  "终端是共享的：cd、export 和后台任务都会保留；不要执行 exit，它会结束共享 shell（需要批准）。",
 	RuleHiddenTarget: "SSH 会话显示的 hidden-host 不是真实地址；只在共享终端里工作，不要尝试自己连接目标主机。",
+	RuleReconnect:    "授权在设定有效期内持续生效，断线或服务重启后再次访问会自动重连；手动终止的会话需要人类重新连接。重连启动新的 shell，不恢复之前的目录、环境或进程，也不会重放命令；需要认证时请用户在界面处理。",
 }
 
 // exitCodes explains exit statuses for the interfaces that have them.

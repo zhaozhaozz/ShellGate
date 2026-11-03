@@ -107,7 +107,7 @@ Quick local shell without a saved connection: `POST /api/sessions` body `{name?,
 - `GET /api/sessions?all=1` → `Session[]` (live ones; `all=1` includes terminated history)
 - `GET /api/sessions/{id}` → `Session` (`shell_user` = OS account the shell runs as: the service user for local shells, the remote user for SSH; `cwd` = last directory the shell hook reported, `start_dir` = the first one, both absent for shells without the hook)
 - `PATCH /api/sessions/{id}` `{name}` → `Session`
-- `POST /api/sessions/{id}/reconnect` `{credential?}` → `{"session"}` / `{"challenge"}` (only when `state == disconnected`; starts a new shell under the same id; grants stay valid)
+- `POST /api/sessions/{id}/reconnect` `{credential?}` → `{"session"}` / `{"challenge"}` (when disconnected or terminated; starts a new shell under the same id; grants stay valid; resuming a terminated session starts under human control)
 - `POST /api/sessions/{id}/terminate` → `Session`
 - `POST /api/sessions/{id}/control` `{"action": "take" | "release"}` → `Session`
   - `take`: human owns input; queued/pending agent ops are cancelled; agent input rejected from now on.
@@ -187,6 +187,8 @@ Clients refetch the affected list. A `ping` comment is sent every 20s.
 Every call is checked against the grant (revoked / expired → 401 with `grant_revoked` / `grant_expired`), its
 capabilities (403 `capability_missing`) and the session state. Sensitive mode → 409 `sensitive_mode` for any
 input/exec; human control → 409 `human_in_control` for exec/input/interact.
+
+Grant status is `active`, `expired` or `revoked`, independent of session state. Disconnects and server restarts preserve the token and original expiry. The next authorized session access automatically reconnects using saved settings under the same session ID. Concurrent requests share one reconnect. Commands and raw input are never replayed. SSH challenges stay human-only: `409 reconnect_failed` asks the human to reconnect through the UI, without exposing addresses or credentials. A deliberately terminated session is not automatically resumed; the human can reconnect it explicitly. Restored sessions retain input ownership; sensitive sessions restart under human control.
 
 Agents never see where an SSH session really goes: in every `Session` they receive (and in the grant ticket) `target` is
 `<user>@hidden-host（非真实地址）`, and a disconnect `error` is replaced by a generic

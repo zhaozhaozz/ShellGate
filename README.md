@@ -1,6 +1,6 @@
 # ShellGate
 
-ShellGate is a shared shell service for humans and AI agents. A user opens a local or SSH terminal session in the browser, then shares that one session with an agent under an explicit, revocable grant. The agent operates it like a shell (CLI, standard SSH, or MCP) while the user watches the same terminal live, approves risky commands, takes over the keyboard for passwords or MFA, and hands control back.
+ShellGate is a shared shell service for humans and AI agents. A user opens a local or SSH terminal session in the browser, then shares that session with an agent under a persistent, revocable grant. Grants remain valid for their configured duration across disconnects and server restarts; the next authorized access reconnects a disconnected session automatically. The agent operates it like a shell (CLI, standard SSH, or MCP) while the user watches the same terminal live, approves risky commands, takes over the keyboard for passwords or MFA, and hands control back.
 
 ShellGate does not run a model and does not plan tasks. It manages **terminal sessions and who may type into them**.
 
@@ -21,7 +21,7 @@ MCP client ────────┘                   │  command policy: sh
 - **Sensitive mode.** The human (or the agent, subject to confirmation) can enter sensitive mode: agent input is blocked, and terminal output is forwarded only to the human's browser; it is not stored in the scrollback, op output, audit log or server log. The agent only learns "done".
 - **Same rules on every interface.** CLI, SSH ingress and MCP all call the same service layer; there is no path around policy or control ownership.
 - **Approvals bind to the request.** An approval executes exactly the recorded command in the recorded session. "Approve temporarily" adds a time-limited allow rule for that exact command text, agent and session, distinct from editing policy.
-- **Honest execution states.** `pending_approval`, `queued`, `running`, `waiting_human`, `completed`, `failed`, `denied`, `cancelled`, `unknown`. Disconnects and timeouts report `unknown`; nothing is retried automatically.
+- **Honest execution states.** `pending_approval`, `queued`, `running`, `waiting_human`, `completed`, `failed`, `denied`, `cancelled`, `unknown`. Disconnects and timeouts report `unknown`; commands are never retried automatically. Reconnecting opens a new shell and does not restore its former processes, directory or environment changes.
 
 Not a sandbox: command review limits what an agent can *submit*; the agent still has whatever the shell account can do. Sensitive mode controls ShellGate's own forwarding and recording, not what a remote program might capture.
 
@@ -58,7 +58,7 @@ The web password is printed once on first start (or set `SHELLGATE_PASSWORD`; `s
 4. Watch the agent work. A pending command appears inside the terminal at the prompt, where it would be typed, in a highlighted style, with a floating bar right under it holding 批准 / 放行 30 分钟 / 拒绝 (assist requests show 已完成 and 进入敏感模式), so it can be answered without leaving the shell view. Command previews in the terminal, approval cards and operation history wrap at the available width, show up to six lines and scroll to reveal the complete command; inline approval actions stay within the terminal. The **待审批** section of the Agent 访问 panel and the **待审批** inbox list the same requests with the full text, the category that triggered (for example 提权 or 白名单外写删), the directory the command starts in and other temporary-allow durations. Temporary approvals granted in a session are listed under **命令审核** next to the whitelist and can be revoked there; one only covers the same command from the same grant, in the same session and directory. A command approved after the shell moved to another directory is cancelled instead of run, and the agent has to submit it again.
 5. **接管** to type yourself (this pauses the agent), **中断前台** to send Ctrl-C, **终止会话** to end it. These are three different buttons on purpose.
 6. When the agent asks for help (password, MFA, a choice), enter **敏感模式** if secrets are involved, do the step, then **已完成，通知 Agent**.
-7. Revoke the grant or terminate the session when done. Revocation is immediate and cancels the agent's pending requests.
+7. Revoke the grant when access should end. Revocation is immediate and cancels the agent's pending requests. Terminating a session stops its shell and automatic reconnect, while the grant keeps its configured expiry; the human can reconnect it under the same ID to resume access. Ordinary disconnects and server restarts reconnect on the next authorized access using the saved local shell or SSH connection settings, without changing the grant's expiry. Input ownership is preserved (sensitive sessions restart under human control). SSH reconnect uses saved credentials, keys, jumps and proxies; if a new host key, password or MFA is required, the human must complete the connection in the UI.
 
 ## Command policy
 

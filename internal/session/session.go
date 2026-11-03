@@ -105,6 +105,7 @@ type Params struct {
 	Limits                                 Limits
 	Sink                                   Sink
 	ActiveGrants                           func(sessionID string) int
+	Restored                               *model.Session
 }
 
 func New(p Params) *Session {
@@ -120,13 +121,20 @@ func New(p Params) *Session {
 	if p.Limits.OpOutputBytes <= 0 {
 		p.Limits.OpOutputBytes = 256 << 10
 	}
-	return &Session{
+	s := &Session{
 		id: p.ID, name: p.Name, connID: p.ConnectionID, connName: p.ConnectionName, shellUser: p.ShellUser, kind: p.Kind,
 		state: model.SessionStarting, createdAt: time.Now(), ring: term.NewRing(p.Limits.RingBytes),
 		cols: p.Cols, rows: p.Rows, controller: model.ControlHuman, mode: model.ModeCommand, integration: "pending",
 		ops: map[string]*op{}, humanSinks: map[chan []byte]struct{}{}, sink: p.Sink, limits: p.Limits,
 		stateNotify: make(chan struct{}), activeGrants: p.ActiveGrants, local: p.Local,
 	}
+	if v := p.Restored; v != nil {
+		s.state, s.target, s.createdAt, s.endedAt = v.State, v.Target, v.CreatedAt, v.EndedAt
+		if v.Controller == model.ControlAgent {
+			s.controller = model.ControlAgent
+		}
+	}
+	return s
 }
 
 // ConnectionID is the saved connection the session was opened from; empty
@@ -208,14 +216,20 @@ func (s *Session) Ring() *term.Ring { return s.ring }
 // ---- lifecycle ----
 
 // Attach starts serving a backend (first start or reconnect).
-func (s *Session) Attach(b term.Backend) {
+func (s *Session) Attach(b term.Backend) bool {
 	s.mu.Lock()
+	if s.state != model.SessionStarting {
+		s.mu.Unlock()
+		_ = b.Close()
+		return false
+	}
 	s.gen++
 	gen := s.gen
-	reconnect := s.backend != nil || s.state == model.SessionDisconnected
+	reconnect := s.target != ""
 	s.backend = b
 	s.target = b.Describe()
 	s.state = model.SessionRunning
+	s.endedAt = nil
 	s.lastErr = ""
 	s.parser = term.MarkerParser{}
 	s.integration = "pending"
@@ -236,6 +250,23 @@ func (s *Session) Attach(b term.Backend) {
 		err := b.Wait()
 		s.backendEnded(gen, err)
 	}()
+	return true
+}
+
+// BeginReconnect reserves a disconnected session before dialing. Only a
+// human may resume a deliberately terminated session, starting in control.
+func (s *Session) BeginReconnect(human bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state != model.SessionDisconnected && !(human && s.state == model.SessionTerminated) {
+		return ErrNotRunning
+	}
+	if s.state == model.SessionTerminated {
+		s.controller = model.ControlHuman
+	}
+	s.state = model.SessionStarting
+	s.changed()
+	return nil
 }
 
 func (s *Session) readLoop(b term.Backend, gen int) {
@@ -429,6 +460,10 @@ func (s *Session) backendEnded(gen int, err error) {
 	s.mu.Unlock()
 	_ = b.Close()
 	s.mu.Lock()
+	if s.gen != gen {
+		s.mu.Unlock()
+		return
+	}
 	if s.state != model.SessionTerminated {
 		s.state = model.SessionDisconnected
 		if err != nil {
@@ -485,38 +520,60 @@ func (s *Session) Fail(reason string) {
 	s.changed()
 }
 
-// Terminate ends the session for good.
-func (s *Session) Terminate() {
+// Disconnect closes the backend for a service shutdown, retaining the session
+// and control ownership so the next process can reconnect it.
+func (s *Session) Disconnect() { s.stop(false) }
+
+// Terminate stops the session until a human explicitly reconnects it.
+func (s *Session) Terminate() { s.stop(true) }
+
+func (s *Session) stop(terminate bool) {
 	s.mu.Lock()
 	if s.state == model.SessionTerminated {
 		s.mu.Unlock()
 		return
 	}
-	s.state = model.SessionTerminated
-	now := time.Now()
-	s.endedAt = &now
+	reason := "server stopped"
+	s.state = model.SessionDisconnected
+	s.endedAt = nil
+	if terminate {
+		reason = "session terminated"
+		s.state = model.SessionTerminated
+		now := time.Now()
+		s.endedAt = &now
+	}
 	b := s.backend
 	s.backend = nil
 	s.gen++
 	if s.running != nil {
-		s.abandonLocked(s.running, model.OpUnknown, "session terminated")
+		s.abandonLocked(s.running, model.OpUnknown, reason)
 		s.running = nil
 	}
-	s.cancelQueueLocked("session terminated")
+	s.cancelQueueLocked(reason)
 	for _, o := range s.order {
 		if o.State == model.OpPendingApproval || o.State == model.OpWaitingHuman {
-			s.abandonLocked(o, model.OpCancelled, "session terminated")
+			s.abandonLocked(o, model.OpCancelled, reason)
 		}
 	}
+	if s.sensitive {
+		s.controller = model.ControlHuman
+	}
 	s.sensitive = false
+	s.mode = model.ModeCommand
 	s.busy = false
-	s.ring.Write([]byte("\r\n\x1b[31m[ShellGate] 会话已终止。\x1b[0m\r\n"))
+	if terminate {
+		s.ring.Write([]byte("\r\n\x1b[31m[ShellGate] 会话已终止。\x1b[0m\r\n"))
+	}
 	s.changed()
 	s.mu.Unlock()
 	if b != nil {
 		_ = b.Close()
 	}
-	s.audit("session.terminate", "human", "", nil)
+	if terminate {
+		s.audit("session.terminate", "human", "", nil)
+	} else {
+		s.audit("session.disconnect", "system", "", map[string]any{"reason": reason})
+	}
 }
 
 func (s *Session) Rename(name string) {

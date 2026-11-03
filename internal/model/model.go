@@ -17,7 +17,7 @@ type SessionState string
 const (
 	SessionStarting     SessionState = "starting"
 	SessionRunning      SessionState = "running"
-	SessionDisconnected SessionState = "disconnected" // shell exited or upstream SSH dropped; can be reconnected by the human
+	SessionDisconnected SessionState = "disconnected" // shell exited, SSH dropped or server restarted; reconnect on access
 	SessionTerminated   SessionState = "terminated"   // explicitly ended; final
 )
 
@@ -284,7 +284,7 @@ type Grant struct {
 	CreatedAt       time.Time     `json:"created_at"`
 	RevokedAt       *time.Time    `json:"revoked_at,omitempty"`
 	LastUsedAt      *time.Time    `json:"last_used_at,omitempty"`
-	Status          string        `json:"status"` // computed: active | expired | revoked | session_ended
+	Status          string        `json:"status"` // computed from expiry/revocation only: active | expired | revoked
 }
 
 // EffectiveExecutionMode also supports records and callers using the old flag.

@@ -91,7 +91,7 @@ test("session: agent access grouped in one panel, approvals and temporary rules,
   // Terminate: the in-app confirm dialog names the action; cancelling keeps the session.
   await page.locator(".control").getByRole("button", { name: "终止会话" }).click();
   const confirm = page.getByRole("dialog", { name: "终止整个会话？" });
-  await expect(confirm).toContainText("授权随之失效");
+  await expect(confirm).toContainText("授权仍按有效期保留");
   await shot(page, "session-confirm");
   await confirm.getByRole("button", { name: "取消" }).click();
   await expect(confirm).toHaveCount(0);
@@ -101,6 +101,18 @@ test("session: agent access grouped in one panel, approvals and temporary rules,
   await expect(page.locator(".term-strip")).toContainText("会话状态：已终止");
   expect(await sideHeadings(page)).toEqual(["Agent 访问", "操作记录"]);
   await shot(page, "session-terminated");
+  // Termination stops automatic reconnect without invalidating the token.
+  const headers = { Authorization: `Bearer ${token}` };
+  const me = await (await page.request.get("/api/agent/me", { headers })).json();
+  expect(me.grant.status).toBe("active");
+  expect(me.session.state).toBe("terminated");
+  await page.goto("/grants");
+  await expect(page.locator(`[data-grant="${me.grant.id}"]`)).toBeVisible();
+  await page.goto(`/sessions/${id}`);
+  await page.locator(".session-notice").getByRole("button", { name: "重新连接" }).click();
+  await expect(page.locator(".term-strip")).toContainText("已连接");
+  await expect(page.locator(".term-strip")).toContainText("控制权：人类");
+  await page.request.post(`/api/sessions/${id}/terminate`);
 });
 
 test("sessions list folds a session into six columns", async ({ page }) => {
