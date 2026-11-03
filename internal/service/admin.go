@@ -12,12 +12,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/self/shell_permission/shellpolicy"
 	"github.com/self/shellgate/internal/agentguide"
 	"github.com/self/shellgate/internal/model"
 	"github.com/self/shellgate/internal/policy"
 	"github.com/self/shellgate/internal/secret"
 	"github.com/self/shellgate/internal/store"
+	"github.com/zhaozhaozz/shell-policy/shellpolicy"
 )
 
 // ---- approvals ----

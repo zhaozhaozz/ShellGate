@@ -1,5 +1,5 @@
 // Package policy decides exec and interact requests. Commands are judged by
-// shell-policy (github.com/self/shell_permission/shellpolicy): it parses the
+// shell-policy (github.com/zhaozhaozz/shell-policy/shellpolicy): it parses the
 // command, finds the files, network, remote and privilege operations it
 // performs and runs a YAML rule chain. ShellGate adds the per-session parts
 // (working directory, the connection's whitelist and sensitive paths), the
@@ -19,8 +19,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/self/shell_permission/shellpolicy"
 	"github.com/self/shellgate/internal/model"
+	"github.com/zhaozhaozz/shell-policy/shellpolicy"
 )
 
 // Category is one line of the simple settings: a named action of the rule

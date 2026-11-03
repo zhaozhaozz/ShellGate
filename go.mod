@@ -6,7 +6,7 @@ require (
 	github.com/coder/websocket v1.8.15
 	github.com/creack/pty v1.1.24
 	github.com/modelcontextprotocol/go-sdk v1.6.0
-	github.com/self/shell_permission v0.0.0
+	github.com/zhaozhaozz/shell-policy v0.0.0
 	golang.org/x/crypto v0.57.0
 	modernc.org/sqlite v1.40.1
 )
@@ -31,4 +31,4 @@ require (
 	mvdan.cc/sh/v3 v3.13.1 // indirect
 )
 
-replace github.com/self/shell_permission => ../shell_permission
+replace github.com/zhaozhaozz/shell-policy => ../shell_permission
