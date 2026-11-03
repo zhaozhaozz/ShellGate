@@ -437,6 +437,15 @@ func (s *Service) AuthenticateAgent(token string) (Principal, error) {
 	case "expired":
 		return Principal{}, errf(401, "grant_expired", "该授权已过期")
 	}
+	if !g.TokenSaved {
+		sealed, err := s.sealGrantToken(g.ID, token)
+		if err == nil {
+			err = s.store.CacheGrantToken(g.ID, secret.Hash(token), sealed)
+		}
+		if err != nil {
+			s.logger.Warn("could not save legacy grant token", "grant_id", g.ID, "err", err)
+		}
+	}
 	if g.LastUsedAt == nil || time.Since(*g.LastUsedAt) > 10*time.Second {
 		s.store.TouchGrant(g.ID, time.Now())
 	}

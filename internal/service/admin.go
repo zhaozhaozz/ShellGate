@@ -285,7 +285,11 @@ func (s *Service) CreateGrant(in GrantInput) (GrantResult, error) {
 		exp := now.Add(time.Duration(in.ExpiresIn) * time.Second)
 		g.ExpiresAt = &exp
 	}
-	if err := s.store.CreateGrant(g, hash); err != nil {
+	sealed, err := s.sealGrantToken(g.ID, token)
+	if err != nil {
+		return GrantResult{}, err
+	}
+	if err := s.store.CreateGrant(g, hash, sealed); err != nil {
 		return GrantResult{}, err
 	}
 	s.Audit(model.AuditEvent{Type: "grant.create", Agent: "human", SessionID: g.SessionID, Detail: map[string]any{"grant_id": g.ID, "agent": g.AgentName, "capabilities": caps, "require_approval": g.RequireApproval, "execution_mode": g.ExecutionMode, "expires_at": g.ExpiresAt}})
@@ -321,6 +325,12 @@ func (s *Service) ticket(g model.Grant, v model.Session, token string) GrantResu
 	validity := "长期有效"
 	if g.ExpiresAt != nil {
 		validity = "有效期至 " + g.ExpiresAt.Local().Format("2006-01-02 15:04")
+	}
+	if g.Status == "revoked" {
+		validity = "授权已撤销，接入凭证已失效"
+	}
+	if g.Status == "expired" {
+		validity = "授权已过期，接入凭证已失效"
 	}
 	approval := "命令按策略判定；"
 	switch g.EffectiveExecutionMode() {

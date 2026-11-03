@@ -5,8 +5,7 @@ import { useToast } from "./Toast";
 
 type Tab = "mcp" | "ssh";
 
-// Ticket is the one-time hand-off shown right after a grant is created: the
-// token, then one tab per access method with a copyable snippet and tips.
+// Ticket shows a saved grant's token and current paste-ready instructions.
 export function Ticket({ result }: { result: GrantCreated }) {
   const toast = useToast();
   const cp = async (text: string) => toast((await copy(text)) ? "已复制" : "复制失败，请手动选择文本", "ok");
@@ -18,11 +17,11 @@ export function Ticket({ result }: { result: GrantCreated }) {
   return (
     <div className="ticket-v2">
       <div className="ticket-token">
-        <div className="lbl">令牌</div>
+        <div className="lbl">接入密码（令牌）</div>
         <code className="token">{result.token}</code>
-        <button className="btn sm" onClick={() => cp(result.token)}>复制令牌</button>
+        <button className="btn sm" onClick={() => cp(result.token)}>复制密码 / 令牌</button>
       </div>
-      <div className="warn">令牌只显示这一次，关闭后无法再次查看；如遗失请撤销后重新创建。其中不包含任何 SSH 凭据。</div>
+      <div className="note">可从会话列表、会话详情或授权页再次查看。SSH 接入使用同一个密码；其中不包含目标服务器的密码或私钥。</div>
       <div className="tabs">
         {tabs.map(([k, l]) => <button key={k} type="button" className={tab === k ? "on" : ""} onClick={() => setTab(k)}>{l}</button>)}
       </div>

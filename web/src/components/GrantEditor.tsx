@@ -3,6 +3,7 @@ import { patch } from "../api";
 import type { Capability, ExecutionMode, Grant, GrantUpdate } from "../types";
 import { errMsg, remaining, timeAgo } from "../util";
 import { GrantStatusBadge } from "./Bits";
+import { GrantAccessDialog } from "./GrantAccessDialog";
 import { useToast } from "./Toast";
 
 // Editable capabilities: observe is always granted and not shown.
@@ -33,6 +34,7 @@ export function GrantEditor({ grant, compact, onChanged, onRevoke, onDelete }: {
   const [name, setName] = useState(grant.agent_name);
   const [editingName, setEditingName] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [viewing, setViewing] = useState(false);
   useEffect(() => { if (!editingName) setName(grant.agent_name); }, [grant.agent_name, editingName]);
 
   const update = async (body: GrantUpdate, ok?: string) => {
@@ -61,7 +63,7 @@ export function GrantEditor({ grant, compact, onChanged, onRevoke, onDelete }: {
   const currentLabel = grant.expires_at ? remaining(grant.expires_at) : "不限";
 
   return (
-    <div className={`grant-edit${compact ? " compact" : ""}${live ? "" : " dim"}`} data-grant={grant.id}>
+    <><div className={`grant-edit${compact ? " compact" : ""}${live ? "" : " dim"}`} data-grant={grant.id}>
       <div className="who">
         {live && editingName ? (
           <input className="name-input" type="text" value={name} autoFocus onChange={(e) => setName(e.target.value)}
@@ -96,9 +98,10 @@ export function GrantEditor({ grant, compact, onChanged, onRevoke, onDelete }: {
         <span className="note">最近使用 {timeAgo(grant.last_used_at)} · <span className="mono">{grant.id}</span></span>
       </div>
       <div className="ops">
+        <button className="btn sm" onClick={() => setViewing(true)}>查看接入信息</button>
         {live && onRevoke && <button className="btn sm danger" onClick={() => onRevoke(grant)}>撤销</button>}
         {!live && onDelete && <button className="btn sm" onClick={() => onDelete(grant)}>删除</button>}
       </div>
-    </div>
+    </div>{viewing && <GrantAccessDialog grant={grant} onClose={() => setViewing(false)} />}</>
   );
 }

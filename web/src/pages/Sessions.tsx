@@ -8,6 +8,7 @@ import { ConnectionDialog } from "../components/ConnectionDialog";
 import { basename } from "../components/KeyDialogs";
 import { Modal } from "../components/Modal";
 import { SSHConfigStrip } from "../components/SSHConfigStrip";
+import { SessionGrantsDialog } from "../components/SessionGrantsDialog";
 import { useToast } from "../components/Toast";
 import { useEvents } from "../events";
 import type { ConnectResult, Connection, Credential, KeyPair, Proxy, Session } from "../types";
@@ -50,6 +51,7 @@ export function Sessions() {
   const [editing, setEditing] = useState<Connection | null | "new">(null);
   const [copying, setCopying] = useState<Connection | null>(null);
   const [opening, setOpening] = useState<Connection | null>(null);
+  const [grantSession, setGrantSession] = useState<Session | null>(null);
   const [reconnecting, setReconnecting] = useState<{ session: Session; conn: Connection | null } | null>(null);
 
   const load = useCallback(() => {
@@ -182,7 +184,7 @@ export function Sessions() {
                                 <td><Link to={`/sessions/${s.id}`} title={s.id}><b>{s.name}</b></Link>{!c && <div className="note mono">{s.target}</div>}</td>
                                 <td><SessionStatus s={s} /></td>
                                 <td className="num">{s.pending_approvals + s.waiting_human > 0 ? <Badge tone="amber">{s.pending_approvals + s.waiting_human}</Badge> : <span className="note">0</span>}</td>
-                                <td><SessionSharing s={s} /></td>
+                                <td><SessionSharing s={s} onView={() => setGrantSession(s)} /></td>
                                 <td className="nowrap">{fmtTime(s.created_at)}</td>
                                 <td className="actions">
                                   <button className="btn sm" onClick={() => nav(`/sessions/${s.id}`)}>打开</button>
@@ -207,6 +209,7 @@ export function Sessions() {
       )}
 
       {creatingLocal && <LocalSessionDialog onClose={() => setCreatingLocal(false)} onCreated={(s) => { setCreatingLocal(false); nav(`/sessions/${s.id}`); }} />}
+      {grantSession && <SessionGrantsDialog session={grantSession} onClose={() => setGrantSession(null)} />}
       {editing && <ConnectionDialog conn={editing === "new" ? null : editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
       {copying && <ConnectionDialog conn={null} copyFrom={copying} onClose={() => setCopying(null)} onSaved={() => { setCopying(null); toast("已复制"); load(); }} />}
       {opening && (
@@ -248,11 +251,11 @@ function SessionStatus({ s }: { s: Session }) {
 }
 
 // SessionSharing: active grants, then who is watching (browser tabs and agents).
-function SessionSharing({ s }: { s: Session }) {
+function SessionSharing({ s, onView }: { s: Session; onView: () => void }) {
   const watching = [s.viewers > 0 ? `${s.viewers} 个页面` : "", s.agent_viewers > 0 ? `${s.agent_viewers} 个 Agent` : ""].filter(Boolean).join("、");
   return (
     <>
-      {s.active_grants > 0 ? <Badge tone="teal">{s.active_grants} 个授权</Badge> : <span className="note">未共享</span>}
+      <button className="btn sm" aria-label={`查看 ${s.name} 的授权`} onClick={onView}>{s.active_grants > 0 ? `${s.active_grants} 个有效授权` : "查看授权"}</button>
       {watching && <div className="note">正在观看：{watching}</div>}
     </>
   );

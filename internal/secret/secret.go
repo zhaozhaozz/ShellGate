@@ -1,6 +1,6 @@
 // Package secret encrypts saved connection credentials with a per-installation
-// master key (data/master.key, mode 0600). Agents never get an API that
-// returns decrypted material; only the SSH connector inside the server uses it.
+// master key (data/master.key, mode 0600). It also seals retrievable grant
+// tokens for the human API. Upstream SSH credentials stay connector-only.
 package secret
 
 import (

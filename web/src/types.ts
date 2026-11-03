@@ -191,7 +191,7 @@ export interface Grant {
   status: string;
 }
 
-// Response of POST /api/grants — the token is shown once.
+// Grant creation and human-only retrieval return the same access ticket.
 export interface GrantCreated {
   grant: Grant;
   token: string;

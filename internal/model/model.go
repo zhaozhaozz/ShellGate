@@ -269,8 +269,8 @@ func (m ExecutionMode) Valid() bool {
 	return m == ExecutionPolicy || m == ExecutionAllow || m == ExecutionAsk
 }
 
-// Grant shares one session with one agent. The token is returned once at
-// creation and stored hashed.
+// Grant shares one session with one agent. Authentication uses the token hash;
+// an encrypted copy supports human-only retrieval of access instructions.
 type Grant struct {
 	ID              string        `json:"id"`
 	SessionID       string        `json:"session_id"`
@@ -285,6 +285,7 @@ type Grant struct {
 	RevokedAt       *time.Time    `json:"revoked_at,omitempty"`
 	LastUsedAt      *time.Time    `json:"last_used_at,omitempty"`
 	Status          string        `json:"status"` // computed from expiry/revocation only: active | expired | revoked
+	TokenSaved      bool          `json:"-"`      // internal: legacy grants may lack the encrypted token
 }
 
 // EffectiveExecutionMode also supports records and callers using the old flag.

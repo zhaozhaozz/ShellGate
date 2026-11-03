@@ -94,6 +94,9 @@ CREATE INDEX IF NOT EXISTS audit_session ON audit(session_id, ts);
 	if err := s.addColumn("grants", "execution_mode", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
+	if err := s.addColumn("grants", "token_enc", "BLOB"); err != nil {
+		return err
+	}
 	if _, err := s.db.Exec(`UPDATE grants SET execution_mode=CASE WHEN require_approval=1 THEN 'ask' ELSE 'policy' END WHERE execution_mode=''`); err != nil {
 		return err
 	}
@@ -649,25 +652,57 @@ func (s *Store) MarkSessionsDisconnected() error {
 
 // ---- grants ----
 
-const grantCols = `id,session_id,agent_name,token_hash,capabilities,require_approval,note,ssh_public_key,expires_at,created_at,revoked_at,last_used_at,execution_mode`
+const grantCols = `id,session_id,agent_name,token_hash,capabilities,require_approval,note,ssh_public_key,expires_at,created_at,revoked_at,last_used_at,execution_mode,token_enc`
 
 func scanGrant(r scanner) (model.Grant, string, error) {
 	var g model.Grant
 	var caps, created, hash string
 	var expires, revoked, used sql.NullString
-	if err := r.Scan(&g.ID, &g.SessionID, &g.AgentName, &hash, &caps, &g.RequireApproval, &g.Note, &g.SSHPublicKey, &expires, &created, &revoked, &used, &g.ExecutionMode); err != nil {
+	var tokenEnc []byte
+	if err := r.Scan(&g.ID, &g.SessionID, &g.AgentName, &hash, &caps, &g.RequireApproval, &g.Note, &g.SSHPublicKey, &expires, &created, &revoked, &used, &g.ExecutionMode, &tokenEnc); err != nil {
 		return g, "", err
 	}
 	_ = json.Unmarshal([]byte(caps), &g.Capabilities)
 	g.ExpiresAt, g.RevokedAt, g.LastUsedAt = parseTS(expires), parseTS(revoked), parseTS(used)
 	g.CreatedAt = mustTS(created)
+	g.TokenSaved = len(tokenEnc) > 0
 	return g, hash, nil
 }
 
-func (s *Store) CreateGrant(g model.Grant, tokenHash string) error {
+func (s *Store) CreateGrant(g model.Grant, tokenHash string, tokenEnc []byte) error {
 	caps, _ := json.Marshal(g.Capabilities)
-	_, err := s.db.Exec(`INSERT INTO grants(`+grantCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		g.ID, g.SessionID, g.AgentName, tokenHash, string(caps), g.EffectiveExecutionMode() == model.ExecutionAsk, g.Note, g.SSHPublicKey, tsp(g.ExpiresAt), ts(g.CreatedAt), tsp(g.RevokedAt), tsp(g.LastUsedAt), g.EffectiveExecutionMode())
+	_, err := s.db.Exec(`INSERT INTO grants(`+grantCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		g.ID, g.SessionID, g.AgentName, tokenHash, string(caps), g.EffectiveExecutionMode() == model.ExecutionAsk, g.Note, g.SSHPublicKey, tsp(g.ExpiresAt), ts(g.CreatedAt), tsp(g.RevokedAt), tsp(g.LastUsedAt), g.EffectiveExecutionMode(), tokenEnc)
+	return err
+}
+
+func (s *Store) GrantToken(id string) ([]byte, error) {
+	var sealed []byte
+	err := s.db.QueryRow(`SELECT token_enc FROM grants WHERE id=?`, id).Scan(&sealed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return sealed, err
+}
+
+// CacheGrantToken only saves a successfully authenticated legacy token. The
+// hash condition prevents an in-flight request overwriting a regenerated one.
+func (s *Store) CacheGrantToken(id, hash string, sealed []byte) error {
+	_, err := s.db.Exec(`UPDATE grants SET token_enc=? WHERE id=? AND token_hash=? AND token_enc IS NULL`, sealed, id, hash)
+	return err
+}
+
+// RegenerateGrantToken upgrades a legacy grant without changing its lifetime,
+// capabilities or identity, and cannot revive an expired/revoked grant.
+func (s *Store) RegenerateGrantToken(id, hash string, sealed []byte, now time.Time) error {
+	result, err := s.db.Exec(`UPDATE grants SET token_hash=?, token_enc=? WHERE id=? AND token_enc IS NULL AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)`, hash, sealed, id, ts(now))
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err == nil && n == 0 {
+		return ErrNotFound
+	}
 	return err
 }
 

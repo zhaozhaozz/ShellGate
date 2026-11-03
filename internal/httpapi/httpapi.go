@@ -95,6 +95,8 @@ func New(svc *service.Service, mcpHandler http.Handler, static fs.FS, logger *sl
 	human.HandleFunc("GET /grants", a.listGrants)
 	human.HandleFunc("POST /grants", a.createGrant)
 	human.HandleFunc("GET /grants/{id}", a.getGrant)
+	human.HandleFunc("GET /grants/{id}/ticket", a.grantTicket)
+	human.HandleFunc("POST /grants/{id}/ticket/regenerate", a.regenerateGrantTicket)
 	human.HandleFunc("PATCH /grants/{id}", a.updateGrant)
 	human.HandleFunc("POST /grants/{id}/revoke", a.revokeGrant)
 	human.HandleFunc("DELETE /grants/{id}", a.deleteGrant)
@@ -804,6 +806,24 @@ func (a *API) getGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, g)
+}
+
+func (a *API) grantTicket(w http.ResponseWriter, r *http.Request) {
+	result, err := a.svc.GrantTicket(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, result)
+}
+
+func (a *API) regenerateGrantTicket(w http.ResponseWriter, r *http.Request) {
+	result, err := a.svc.RegenerateGrantTicket(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, result)
 }
 
 func (a *API) updateGrant(w http.ResponseWriter, r *http.Request) {

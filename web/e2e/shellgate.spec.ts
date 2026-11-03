@@ -1,4 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { agentSections, login, shot, sideHeadings } from "./helpers";
 
 test.beforeEach(async ({ page }) => { await login(page); });
@@ -152,6 +154,92 @@ test("connection action creates a new session each time", async ({ page }) => {
   }
   expect(ids[0]).not.toBe(ids[1]);
   for (const id of ids) await page.request.post(`/api/sessions/${id}/terminate`);
+});
+
+test("saved access details are repeatable from session lists, session details and grant history", async ({ page, context }) => {
+  const id = await openLocalSession(page, "e2e-saved-access");
+  const created = await (await page.request.post("/api/grants", { data: { session_id: id, agent_name: "saved-access", expires_in: 3600 } })).json();
+  const ticketURL = `/api/grants/${created.grant.id}/ticket`;
+  const ticketResponse = await page.request.get(ticketURL);
+  expect(ticketResponse.headers()["cache-control"]).toBe("no-store");
+  expect((await ticketResponse.json()).token).toBe(created.token);
+  // Agent credentials do not authorize the human-only credential endpoint.
+  const denied = await page.evaluate(async ({ url, token }) => {
+    const response = await fetch(url, { credentials: "omit", headers: { Authorization: `Bearer ${token}` } });
+    return { status: response.status, text: await response.text() };
+  }, { url: ticketURL, token: created.token });
+  expect(denied.status).toBe(401);
+  expect(denied.text).not.toContain(created.token);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.goto("/sessions");
+  await page.locator(`[data-session="${id}"]`).getByRole("button", { name: "查看 e2e-saved-access 的授权" }).click();
+  const grants = page.getByRole("dialog", { name: "会话授权：e2e-saved-access", exact: true });
+  await expect(grants.locator(".grant-edit")).toHaveCount(1);
+  await grants.getByRole("button", { name: "查看接入信息" }).click();
+  const access = page.getByRole("dialog", { name: "接入信息：saved-access", exact: true });
+  await expect(access.locator(".ticket-token .token")).toHaveText(created.token);
+  await access.getByRole("button", { name: "复制密码 / 令牌" }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(created.token);
+  await access.getByRole("button", { name: "复制完整说明" }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(created.notes.mcp);
+  await shot(page, "saved-grant-access");
+  await access.locator(".modal-foot").getByRole("button", { name: "关闭", exact: true }).click();
+  await grants.locator(".modal-foot").getByRole("button", { name: "关闭", exact: true }).click();
+  // Current grant settings are rendered when the saved ticket is reopened.
+  await page.request.patch(`/api/grants/${created.grant.id}`, { data: { execution_mode: "ask" } });
+  for (const path of [`/sessions/${id}`, "/grants"]) {
+    await page.goto(path);
+    await page.locator(`[data-grant="${created.grant.id}"]`).getByRole("button", { name: "查看接入信息" }).click();
+    await expect(access.locator(".ticket-token .token")).toHaveText(created.token);
+    await expect(access.locator(".snippet")).toContainText("每条命令都需要人工批准");
+    await expect(access.locator(".snippet")).not.toContainText("sgsh");
+    await access.locator(".modal-foot").getByRole("button", { name: "关闭", exact: true }).click();
+  }
+  await page.request.post(`/api/grants/${created.grant.id}/revoke`);
+  await page.request.post(`/api/sessions/${id}/terminate`);
+  await page.goto("/sessions");
+  await page.getByLabel("显示已结束").check();
+  const local = page.locator('[data-item="local"]');
+  await expect(local.locator(".grp-row")).toContainText("已结束");
+  if (await local.getAttribute("data-expanded") === "0") await local.locator(".grp-row").click();
+  await page.locator(`[data-session="${id}"]`).getByRole("button", { name: "查看 e2e-saved-access 的授权" }).click();
+  await grants.getByRole("button", { name: "显示 1 条已失效的授权" }).click();
+  await grants.getByRole("button", { name: "查看接入信息" }).click();
+  await expect(access.locator(".ticket-token .token")).toHaveText(created.token);
+  await expect(access.locator(".warn")).toContainText("这条授权已失效");
+  await expect(access.locator(".snippet")).toContainText("授权已撤销");
+  expect((await (await page.request.get(`/api/sessions/${id}`)).json()).state).toBe("terminated");
+});
+
+test("legacy grants require confirmation to regenerate a password and keep their original scope", async ({ page }) => {
+  const id = await openLocalSession(page, "e2e-legacy-access");
+  const created = await (await page.request.post("/api/grants", { data: { session_id: id, agent_name: "legacy-access", expires_in: 3600, execution_mode: "ask" } })).json();
+  // This throwaway database is owned by the e2e fixture. Clearing only the
+  // encrypted copy simulates a pre-upgrade record, retaining its original hash.
+  const db = fileURLToPath(new URL("../../temp/e2e/data/shellgate.db", import.meta.url));
+  execFileSync("python3", ["-c", "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('UPDATE grants SET token_enc=NULL WHERE id=?',(sys.argv[2],)); c.commit()", db, created.grant.id]);
+  await page.goto("/grants");
+  await page.locator(`[data-grant="${created.grant.id}"]`).getByRole("button", { name: "查看接入信息" }).click();
+  const access = page.getByRole("dialog", { name: "接入信息：legacy-access", exact: true });
+  await expect(access).toContainText("无法还原原密码");
+  const regenerate = access.getByRole("button", { name: "重新生成接入凭证" });
+  await regenerate.click();
+  const confirm = page.getByRole("dialog", { name: "重新生成此授权的接入凭证？" });
+  await confirm.getByRole("button", { name: "取消", exact: true }).click();
+  expect((await page.request.get(`/api/grants/${created.grant.id}/ticket`)).status()).toBe(409);
+  await regenerate.click();
+  await confirm.getByRole("button", { name: "重新生成", exact: true }).click();
+  await expect(access.locator(".ticket-token .token")).toBeVisible();
+  const token = (await access.locator(".ticket-token .token").innerText()).trim();
+  expect(token).not.toBe(created.token);
+  const saved = await (await page.request.get(`/api/grants/${created.grant.id}/ticket`)).json();
+  expect(saved.token).toBe(token);
+  expect(saved.grant.expires_at).toBe(created.grant.expires_at);
+  expect(saved.grant.capabilities).toEqual(created.grant.capabilities);
+  expect(saved.grant.execution_mode).toBe("ask");
+  const oldStatus = await page.evaluate(async (old) => (await fetch("/api/agent/me", { headers: { Authorization: `Bearer ${old}` } })).status, created.token);
+  expect(oldStatus).toBe(401);
+  await page.request.post(`/api/sessions/${id}/terminate`);
 });
 
 test("session title has a keyboard-accessible rename action", async ({ page }) => {
