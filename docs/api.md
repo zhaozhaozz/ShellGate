@@ -203,6 +203,9 @@ message. Session and connection names are shown as the human chose them.
 - `GET /api/agent/ops/{id}` → `Op` ; `GET /api/agent/ops/{id}/output?strip=1` → `{"data","truncated","state","exit_code"}`
 - `GET /api/agent/ops/{id}/wait?timeout=30` → `Op` — returns as soon as the op is terminal or `waiting_human`, or after timeout (still non-terminal → the caller must not assume success).
 - `POST /api/agent/ops/{id}/cancel` → `Op` (own pending/queued ops)
+
+All `/api/agent/ops/{id}` routes require the operation's `grant_id` to match the caller's grant, even when several grants share the same session. A foreign operation and a nonexistent operation both return `not_found`. Session scrollback remains shared among authorized observers.
+
 - `POST /api/agent/sessions/{id}/interrupt` → 204 (Ctrl-C; cap `exec`)
 - `POST /api/agent/sessions/{id}/interact` `{"duration": seconds, "reason"}` → `Op` (kind `interact`; when approved the session enters interactive mode until the deadline)
 - `POST /api/agent/sessions/{id}/interact/end` → `Session` (back to command mode)

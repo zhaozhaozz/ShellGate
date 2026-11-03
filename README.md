@@ -20,6 +20,7 @@ MCP client ────────┘                   │  command policy: sh
 - **Credentials stay in the server.** SSH passwords, private keys, passphrases and MFA prompts are entered in the browser. Agents receive a session token, never the upstream credential, and cannot open other targets. They are not told where an SSH session goes either: the address, jump hosts and proxy are replaced by `<user>@hidden-host` with a note that it is not the real address.
 - **Sensitive mode.** The human (or the agent, subject to confirmation) can enter sensitive mode: agent input is blocked, and terminal output is forwarded only to the human's browser; it is not stored in the scrollback, op output, audit log or server log. The agent only learns "done".
 - **Same rules on every interface.** CLI, SSH ingress and MCP all call the same service layer; there is no path around policy or control ownership.
+- **Operation ownership.** Agents can inspect, wait for, cancel and read captured output only for operations submitted under their own grant. Observers still share the session's non-sensitive terminal scrollback.
 - **Approvals bind to the request.** An approval executes exactly the recorded command in the recorded session. "Approve temporarily" adds a time-limited allow rule for that exact command text, agent and session, distinct from editing policy.
 - **Honest execution states.** `pending_approval`, `queued`, `running`, `waiting_human`, `completed`, `failed`, `denied`, `cancelled`, `unknown`. Disconnects and timeouts report `unknown`; commands are never retried automatically. Reconnecting opens a new shell and does not restore its former processes, directory or environment changes.
 
@@ -114,6 +115,7 @@ After the shell starts, ShellGate types one POSIX line that defines a hook print
 
 ```bash
 make test          # go vet + unit tests (term parser/ring, policy); needs ../shell_permission
+python3 scripts/test_ship.py  # delivery preflight and readiness checks, without changing the dev instance
 make server        # binaries only
 scripts/smoke.sh   # end-to-end: real bash session, CLI, SSH ingress, MCP, approvals, takeover, sensitive mode,
                    # plus upstream SSH (throwaway sshd), proxies (scripts/testproxy.py), ssh_config auto-sync
