@@ -45,7 +45,7 @@ function GeneralSettings() {
           <span className="hint">交互模式：Agent 在限定时间内直接向终端发送按键（vim、y/N 确认等），按键不经命令策略逐条审核，所以进入前要审批，建议保持「询问」。Agent 还需要授权里开通「交互模式」能力才能申请。</span></div>
         <div className="field"><label>交互模式最长秒数</label><input type="number" value={s.max_interactive_seconds} onChange={num("max_interactive_seconds")} /></div>
         <div className="field"><label>审计保留天数</label><input type="number" value={s.audit_retention_days} onChange={num("audit_retention_days")} /><span className="hint">0 表示永久保留。</span></div>
-        <div className="field"><label htmlFor="output-buffer-bytes">会话输出缓冲（字节）</label><input id="output-buffer-bytes" type="number" value={s.output_buffer_bytes} onChange={num("output_buffer_bytes")} /><span className="hint">= {fmtBytes(s.output_buffer_bytes)}。重新打开会话时回放的滚动缓冲，新会话生效。</span></div>
+        <div className="field"><label htmlFor="output-buffer-bytes">会话输出缓冲（字节）</label><input id="output-buffer-bytes" type="number" value={s.output_buffer_bytes} onChange={num("output_buffer_bytes")} /><span className="hint">= {fmtBytes(s.output_buffer_bytes)}。实时滚动缓冲，新会话生效；完整会话记录另行保存，不受此限制。</span></div>
         <div className="field"><label htmlFor="op-output-max-bytes">单次命令输出上限（字节）</label><input id="op-output-max-bytes" type="number" value={s.op_output_max_bytes} onChange={num("op_output_max_bytes")} /><span className="hint">= {fmtBytes(s.op_output_max_bytes)}。新会话生效。</span></div>
         <div className="actions" style={{ gridColumn: "1 / -1" }}><button className="btn primary" type="submit" disabled={busy}>保存设置</button></div>
       </form>

@@ -119,10 +119,18 @@ Quick local shell without a saved connection: `POST /api/sessions` body `{name?,
 - `GET /api/sessions/{id}/ops?limit=100` → `Op[]` newest first
 - `GET /api/sessions/{id}/output?offset=&max=` → `{"data","offset","gap"}` (same as agent endpoint, no wait)
 
+### Terminal recordings (cookie auth only)
+
+- `GET /api/sessions/{id}/history` returns the latest page: `{records: [{id, kind: "input"|"output", source, data, ts}], has_earlier, has_later, started_at?}`. `data` is base64 of the original bytes, preserving escape sequences and binary input.
+- `?after=0` starts at the beginning; `?after=<last id>` moves forward; `?before=<first id>` moves backward. Cursors are exclusive and scoped to the requested session. Supply only one nonnegative integer cursor. Each page holds at most 128 records / 128 KiB; each stored chunk is at most 32 KiB.
+- Raw input is recorded separately from PTY output. Replay only output into xterm to avoid duplicate command echo; display input separately as escaped text. Human and agent input are recorded after successful/partial terminal writes; sensitive-mode input/output is excluded. Shell integration markers are stripped before output is recorded.
+- Recordings are written synchronously to SQLite, retained across reconnects, termination and restarts, and not purged by audit retention or bounded ring/op-output settings. `Session.recording_error`, when present, warns that a storage failure made the archive incomplete, including after a restart. Never log terminal bytes on write failure.
+- History reads do not restore or reconnect the backend, extend grants or permit input. Agent bearer tokens cannot access this endpoint. Responses use `Cache-Control: no-store`. Old sessions without saved output return an empty page; content never recorded by an older release cannot be recovered.
+
 ### WebSocket terminal `GET /api/sessions/{id}/ws` (cookie auth)
 
 Server → client:
-- text `{"t":"hello","session":Session,"offset":N}` first; then binary frames = terminal output (scrollback replay followed by live data).
+- text `{"t":"hello","session":Session,"offset":N}` first; then binary frames = terminal output (bounded scrollback replay followed by live data). After a restart the live buffer is seeded from the saved output tail; older output remains available through the paged history endpoint.
 - text `{"t":"session","session":Session}` whenever session state changes.
 - text `{"t":"op","op":Op}` whenever an op of this session changes.
 - text `{"t":"notice","level":"info|warn","text":"..."}` human-readable notices (input ignored because agent controls, disconnected, ...).

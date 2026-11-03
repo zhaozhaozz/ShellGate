@@ -502,3 +502,10 @@ table.trace td { vertical-align: top; }
 .md-code .btn { position: absolute; top: 6px; right: 6px; background: rgba(255,255,255,0.12); border-color: rgba(255,255,255,0.25); color: #fff; }
 .md-code .btn:hover { background: rgba(255,255,255,0.22); }
 
+
+/* Paged, read-only terminal recording viewer. */
+.history-nav { flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.history-terminal { height: min(48vh, 440px); min-height: 220px; background: #0d1321; padding: 8px; border-radius: var(--radius); overflow: hidden; }
+.history-input { margin-top: 12px; }
+.history-input summary { cursor: pointer; }
+.history-input pre { max-height: 180px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }

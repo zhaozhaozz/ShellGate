@@ -49,7 +49,9 @@ type op struct {
 }
 
 type Session struct {
-	mu sync.Mutex
+	record         func(kind, source string, data []byte) error
+	recordingError string
+	mu             sync.Mutex
 
 	id, name       string
 	connID         string
@@ -97,6 +99,8 @@ type Session struct {
 }
 
 type Params struct {
+	// Record is called synchronously under the session lock, before publishing output.
+	Record                                 func(kind, source string, data []byte) error
 	ID, Name, ConnectionID, ConnectionName string
 	ShellUser                              string
 	Kind                                   model.SessionKind
@@ -122,7 +126,8 @@ func New(p Params) *Session {
 		p.Limits.OpOutputBytes = 256 << 10
 	}
 	s := &Session{
-		id: p.ID, name: p.Name, connID: p.ConnectionID, connName: p.ConnectionName, shellUser: p.ShellUser, kind: p.Kind,
+		record: p.Record,
+		id:     p.ID, name: p.Name, connID: p.ConnectionID, connName: p.ConnectionName, shellUser: p.ShellUser, kind: p.Kind,
 		state: model.SessionStarting, createdAt: time.Now(), ring: term.NewRing(p.Limits.RingBytes),
 		cols: p.Cols, rows: p.Rows, controller: model.ControlHuman, mode: model.ModeCommand, integration: "pending",
 		ops: map[string]*op{}, humanSinks: map[chan []byte]struct{}{}, sink: p.Sink, limits: p.Limits,
@@ -130,6 +135,7 @@ func New(p Params) *Session {
 	}
 	if v := p.Restored; v != nil {
 		s.state, s.target, s.createdAt, s.endedAt = v.State, v.Target, v.CreatedAt, v.EndedAt
+		s.recordingError = v.RecordingError
 		if v.Controller == model.ControlAgent {
 			s.controller = model.ControlAgent
 		}
@@ -157,7 +163,7 @@ func (s *Session) View() model.Session {
 func (s *Session) viewLocked() model.Session {
 	v := model.Session{
 		ID: s.id, Name: s.name, ConnectionID: s.connID, ConnectionName: s.connName, ShellUser: s.shellUser, Kind: s.kind, Target: s.target,
-		State: s.state, Error: s.lastErr, Controller: s.controller, Mode: s.mode, Sensitive: s.sensitive, Busy: s.busy,
+		State: s.state, Error: s.lastErr, RecordingError: s.recordingError, Controller: s.controller, Mode: s.mode, Sensitive: s.sensitive, Busy: s.busy,
 		QueuedOps: len(s.queue), Integration: s.integration, Cols: s.cols, Rows: s.rows, Viewers: s.viewers,
 		AgentViewers: s.agentViewers, CreatedAt: s.createdAt, EndedAt: s.endedAt, Cwd: s.cwd, StartDir: s.startDir, Home: s.home,
 	}
@@ -239,15 +245,23 @@ func (s *Session) Attach(b term.Backend) bool {
 	s.mode = model.ModeCommand
 	_ = b.Resize(s.cols, s.rows)
 	if reconnect {
-		s.ring.Write([]byte("\r\n\x1b[33m[ShellGate] 已重新连接，这是一个新的 shell，之前的进程状态不会恢复。\x1b[0m\r\n"))
+		s.outputLocked([]byte("\r\n\x1b[33m[ShellGate] 已重新连接，这是一个新的 shell，之前的进程状态不会恢复。\x1b[0m\r\n"))
 	}
 	s.changed()
 	s.mu.Unlock()
 	s.audit("session.attach", "human", "", map[string]any{"target": b.Describe(), "reconnect": reconnect})
 
-	go s.readLoop(b, gen)
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		s.readLoop(b, gen)
+	}()
 	go func() {
 		err := b.Wait()
+		// Process exit can arrive before the PTY/SSH reader drains its final
+		// bytes. Keep reading to EOF (or an explicit disconnect/terminate),
+		// including output from descendants still holding the PTY open.
+		<-readDone
 		s.backendEnded(gen, err)
 	}()
 	return true
@@ -294,7 +308,7 @@ func (s *Session) handleOutput(gen int, chunk []byte) {
 		// The shell has printed its first prompt: install the integration
 		// hook now (so it is echoed once) and start the detection timer. The
 		// typed line stays visible on purpose; a notice explains it.
-		s.ring.Write([]byte("\x1b[36m[ShellGate] 正在安装 shell 钩子（用于检测命令何时结束及其退出码），下一行是自动输入的：\x1b[0m\r\n"))
+		s.outputLocked([]byte("\x1b[36m[ShellGate] 正在安装 shell 钩子（用于检测命令何时结束及其退出码），下一行是自动输入的：\x1b[0m\r\n"))
 		if s.backend != nil {
 			_, _ = s.backend.Write([]byte(term.IntegrationScript))
 		}
@@ -318,10 +332,34 @@ func (s *Session) handleOutput(gen int, chunk []byte) {
 			}
 			continue
 		}
-		s.ring.Write(seg.Data)
+		s.outputLocked(seg.Data)
 		if s.running != nil {
 			s.capture(s.running, seg.Data)
 		}
+	}
+}
+
+// outputLocked persists already-filtered PTY bytes and safe status banners.
+func (s *Session) outputLocked(data []byte) {
+	s.saveRecordLocked("output", "shell", data)
+	s.ring.Write(data)
+}
+
+func (s *Session) recordLocked(kind, source string, data []byte) {
+	if !s.sensitive {
+		s.saveRecordLocked(kind, source, data)
+	}
+}
+
+func (s *Session) saveRecordLocked(kind, source string, data []byte) {
+	if s.record == nil || len(data) == 0 {
+		return
+	}
+	if err := s.record(kind, source, data); err != nil && s.recordingError == "" {
+		// Keep the live display usable, but make any incomplete archive explicit.
+		s.recordingError = "会话记录写入失败，部分内容可能未保存，请检查服务器存储。"
+		s.audit("session.recording_error", "system", "", nil)
+		s.changed()
 	}
 }
 
@@ -343,12 +381,12 @@ func (s *Session) integrationTimeout(gen int) {
 	time.Sleep(5 * time.Second)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.gen != gen || s.ready {
+	if s.gen != gen || s.ready || s.state != model.SessionRunning {
 		return
 	}
 	s.ready = true
 	s.integration = "suffix"
-	s.ring.Write([]byte("\r\n\x1b[36m[ShellGate] 未检测到 shell 钩子（bash/zsh 之外的 shell），改为在每条命令后附加完成标记。\x1b[0m\r\n"))
+	s.outputLocked([]byte("\r\n\x1b[36m[ShellGate] 未检测到 shell 钩子（bash/zsh 之外的 shell），改为在每条命令后附加完成标记。\x1b[0m\r\n"))
 	s.changed()
 	s.dispatchLocked()
 }
@@ -395,7 +433,7 @@ func (s *Session) onMarker(m term.Marker) {
 		s.ready = true
 		s.integration = "prompt"
 		s.busy = false
-		s.ring.Write([]byte("\x1b[36m[ShellGate] shell 钩子已就绪，Agent 提交的命令会被跟踪完成状态。\x1b[0m\r\n"))
+		s.outputLocked([]byte("\x1b[36m[ShellGate] shell 钩子已就绪，Agent 提交的命令会被跟踪完成状态。\x1b[0m\r\n"))
 		s.changed()
 		s.dispatchLocked()
 		return
@@ -471,7 +509,7 @@ func (s *Session) backendEnded(gen int, err error) {
 		} else {
 			s.lastErr = "shell exited"
 		}
-		s.ring.Write([]byte(fmt.Sprintf("\r\n\x1b[31m[ShellGate] 连接已断开：%s\x1b[0m\r\n", s.lastErr)))
+		s.outputLocked([]byte(fmt.Sprintf("\r\n\x1b[31m[ShellGate] 连接已断开：%s\x1b[0m\r\n", s.lastErr)))
 	}
 	s.busy = false
 	if s.running != nil {
@@ -516,7 +554,7 @@ func (s *Session) Fail(reason string) {
 	}
 	s.state = model.SessionDisconnected
 	s.lastErr = reason
-	s.ring.Write([]byte(fmt.Sprintf("\r\n\x1b[31m[ShellGate] 连接失败：%s\x1b[0m\r\n", reason)))
+	s.outputLocked([]byte(fmt.Sprintf("\r\n\x1b[31m[ShellGate] 连接失败：%s\x1b[0m\r\n", reason)))
 	s.changed()
 }
 
@@ -562,7 +600,7 @@ func (s *Session) stop(terminate bool) {
 	s.mode = model.ModeCommand
 	s.busy = false
 	if terminate {
-		s.ring.Write([]byte("\r\n\x1b[31m[ShellGate] 会话已终止。\x1b[0m\r\n"))
+		s.outputLocked([]byte("\r\n\x1b[31m[ShellGate] 会话已终止。\x1b[0m\r\n"))
 	}
 	s.changed()
 	s.mu.Unlock()
@@ -646,7 +684,8 @@ func (s *Session) HumanInput(data []byte) error {
 		return ErrHumanInControl // reused: "not your turn"; callers phrase it
 	}
 	s.noteInputLocked(data)
-	_, err := s.backend.Write(data)
+	n, err := s.backend.Write(data)
+	s.recordLocked("input", "human", data[:n])
 	return err
 }
 
@@ -672,7 +711,8 @@ func (s *Session) AgentInput(agent string, data []byte) error {
 		return ErrNotInteractive
 	}
 	s.noteInputLocked(data)
-	_, err := s.backend.Write(data)
+	n, err := s.backend.Write(data)
+	s.recordLocked("input", "agent", data[:n])
 	if err == nil {
 		preview := string(data)
 		if len(preview) > 120 {
@@ -706,7 +746,10 @@ func (s *Session) Interrupt(actor string) error {
 	if actor != "human" && s.sensitive {
 		return ErrSensitive
 	}
-	_, err := s.backend.Write([]byte{0x03})
+	n, err := s.backend.Write([]byte{0x03})
+	if n > 0 {
+		s.recordLocked("input", actor, []byte{0x03})
+	}
 	s.audit("interrupt", actor, "", nil)
 	return err
 }
@@ -755,10 +798,10 @@ func (s *Session) SetSensitive(on bool) {
 	if on {
 		s.controller = model.ControlHuman
 		s.cancelQueueLocked("sensitive mode entered")
-		s.ring.Write([]byte("\r\n\x1b[35m[ShellGate] 进入敏感输入模式：此后的输入输出不会被记录或转发给 Agent。\x1b[0m\r\n"))
+		s.outputLocked([]byte("\r\n\x1b[35m[ShellGate] 进入敏感输入模式：此后的输入输出不会被记录或转发给 Agent。\x1b[0m\r\n"))
 		s.audit("sensitive.enter", "human", "", nil)
 	} else {
-		s.ring.Write([]byte("\r\n\x1b[35m[ShellGate] 敏感输入模式结束。\x1b[0m\r\n"))
+		s.outputLocked([]byte("\r\n\x1b[35m[ShellGate] 敏感输入模式结束。\x1b[0m\r\n"))
 		s.audit("sensitive.exit", "human", "", nil)
 	}
 	s.changed()
@@ -952,7 +995,10 @@ func (s *Session) dispatchLocked() {
 	} else {
 		x.Marker = model.MarkerAuto
 	}
-	if _, err := s.backend.Write([]byte(line + "\n")); err != nil {
+	data := []byte(line + "\n")
+	n, err := s.backend.Write(data)
+	s.recordLocked("input", "agent", data[:n])
+	if err != nil {
 		s.abandonLocked(x, model.OpFailed, "write to terminal failed: "+err.Error())
 		s.running = nil
 		s.busy = false
@@ -1078,7 +1124,7 @@ func (s *Session) Resolve(id, note string) (model.Op, error) {
 	}
 	if x.Sensitive && s.sensitive {
 		s.sensitive = false
-		s.ring.Write([]byte("\r\n\x1b[35m[ShellGate] 敏感输入模式结束。\x1b[0m\r\n"))
+		s.outputLocked([]byte("\r\n\x1b[35m[ShellGate] 敏感输入模式结束。\x1b[0m\r\n"))
 		s.audit("sensitive.exit", "human", "", nil)
 	}
 	s.opChanged(x)

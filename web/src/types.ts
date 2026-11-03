@@ -115,6 +115,7 @@ export interface ProxyTestResult {
 export interface Credential { password?: string; private_key?: string; passphrase?: string }
 
 export interface Session {
+  recording_error?: string;
   id: string;
   name: string;
   connection_id?: string;

@@ -13,6 +13,7 @@ import { Modal } from "../components/Modal";
 import { Ticket } from "../components/Ticket";
 import { OpsList } from "../components/OpsList";
 import { Terminal } from "../components/Terminal";
+import { TerminalHistory } from "../components/TerminalHistory";
 import { useToast } from "../components/Toast";
 import { useEvents } from "../events";
 import { exactCommand } from "../policy";
@@ -43,6 +44,7 @@ export function SessionView() {
   const [reconnecting, setReconnecting] = useState(false);
   const [editName, setEditName] = useState<string | null>(null);
   const [showEndedGrants, setShowEndedGrants] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const policyConnId = session?.connection_id || "adhoc";
 
   const loadSession = useCallback(() => get<Session>(`/api/sessions/${encodeURIComponent(id)}`).then((s) => { setSession(s); setErr(""); }).catch((e) => setErr(errMsg(e))), [id]);
@@ -122,14 +124,16 @@ export function SessionView() {
           )}
         </div>
         <div className="actions">
+          <button className="btn sm" disabled={!session} onClick={() => setHistoryOpen(true)}>会话记录</button>
           {!panel && pending.length > 0 && <Badge tone="amber">{pending.length} 项待处理</Badge>}
           <button className="btn sm" onClick={() => setPanel((p) => !p)}>{panel ? "隐藏面板" : "显示面板"}</button>
         </div>
       </div>
 
       {/* End states go above the terminal: below it they fall off the screen. */}
+      {session?.recording_error && <div className="err session-notice" role="alert">{session.recording_error}</div>}
       {session?.state === "terminated" && (
-        <div className="warn session-notice">会话已终止：授权仍按有效期保留，Agent 不会自动重连。<button className="btn link" onClick={() => setReconnecting(true)}>重新连接</button><button className="btn link" onClick={() => nav("/sessions")}>返回会话列表</button></div>
+        <div className="warn session-notice">会话已终止：可以查看历史输入输出，授权仍按有效期保留，Agent 不会自动重连。<button className="btn link" onClick={() => setReconnecting(true)}>重新连接</button><button className="btn link" onClick={() => nav("/sessions")}>返回会话列表</button></div>
       )}
       {session?.state === "disconnected" && (
         <div className="warn session-notice">
@@ -195,6 +199,7 @@ export function SessionView() {
         )}
       </div>
 
+      {historyOpen && session && <TerminalHistory sessionId={id} name={session.name} onClose={() => setHistoryOpen(false)} />}
       {created && (
         <Modal title={`已为 ${created.grant.agent_name} 创建授权`} onClose={() => setCreated(null)} wide foot={humanHolds && !session?.sensitive
           ? <><button className="btn" onClick={() => setCreated(null)}>完成，稍后交还</button><button className="btn primary" onClick={async () => { if (await release()) setCreated(null); }}>交还给 Agent 并完成</button></>

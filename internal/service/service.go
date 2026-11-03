@@ -522,7 +522,12 @@ func (s *Service) Session(id string) (*session.Session, error) {
 	} else if v.Kind == model.KindLocal && v.ShellUser == "" {
 		v.ShellUser = localUser()
 	}
+	tail, err := s.store.TerminalTail(id, s.policy.Settings().OutputBufferBytes)
+	if err != nil {
+		return nil, err
+	}
 	sess := s.makeSession(v, connName, cfg.Local, &v)
+	sess.Ring().Write(tail)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if existing := s.sessions[id]; existing != nil {

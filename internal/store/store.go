@@ -1,6 +1,6 @@
 // Package store persists configuration, grants, policy rules, session history,
 // op history and the audit log in one SQLite database. Resume settings and
-// input ownership survive restarts; terminal buffers and processes do not.
+// input ownership and terminal recordings survive restarts; processes do not.
 package store
 
 import (
@@ -49,6 +49,11 @@ CREATE TABLE IF NOT EXISTS connections (
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, connection_id TEXT, kind TEXT NOT NULL, target TEXT NOT NULL,
   state TEXT NOT NULL, created_at TEXT NOT NULL, ended_at TEXT);
+CREATE TABLE IF NOT EXISTS terminal_records (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
+  kind TEXT NOT NULL, source TEXT NOT NULL, data BLOB NOT NULL, ts TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS terminal_records_session ON terminal_records(session_id, id);
+CREATE INDEX IF NOT EXISTS terminal_records_output ON terminal_records(session_id, id) WHERE kind='output';
 CREATE TABLE IF NOT EXISTS grants (
   id TEXT PRIMARY KEY, session_id TEXT NOT NULL, agent_name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE,
   capabilities TEXT NOT NULL, require_approval INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '',
@@ -571,14 +576,15 @@ func (s *Store) DeleteConnection(id string) error {
 
 // ---- sessions ----
 
-// SessionConfig contains only the settings needed to open a fresh shell.
+// SessionConfig keeps resume settings and recording status for a session.
 // It is never included in agent responses; local environment values stay here.
 type SessionConfig struct {
-	Local      *model.LocalConfig `json:"local,omitempty"`
-	ShellUser  string             `json:"shell_user"`
-	Controller model.Controller   `json:"controller"`
-	Cols       int                `json:"cols"`
-	Rows       int                `json:"rows"`
+	RecordingError string             `json:"recording_error,omitempty"`
+	Local          *model.LocalConfig `json:"local,omitempty"`
+	ShellUser      string             `json:"shell_user"`
+	Controller     model.Controller   `json:"controller"`
+	Cols           int                `json:"cols"`
+	Rows           int                `json:"rows"`
 }
 
 func (s *Store) PutSession(sess model.Session, local *model.LocalConfig) error {
@@ -586,7 +592,7 @@ func (s *Store) PutSession(sess model.Session, local *model.LocalConfig) error {
 	if sess.Sensitive {
 		controller = model.ControlHuman
 	}
-	cfg, err := json.Marshal(SessionConfig{Local: local, ShellUser: sess.ShellUser, Controller: controller, Cols: sess.Cols, Rows: sess.Rows})
+	cfg, err := json.Marshal(SessionConfig{RecordingError: sess.RecordingError, Local: local, ShellUser: sess.ShellUser, Controller: controller, Cols: sess.Cols, Rows: sess.Rows})
 	if err != nil {
 		return err
 	}
@@ -610,6 +616,7 @@ func scanSession(r scanner) (model.Session, SessionConfig, error) {
 		return x, cfg, err
 	}
 	x.ConnectionID, x.CreatedAt, x.EndedAt = conn.String, mustTS(created), parseTS(ended)
+	x.RecordingError = cfg.RecordingError
 	x.ShellUser, x.Controller, x.Cols, x.Rows = cfg.ShellUser, cfg.Controller, cfg.Cols, cfg.Rows
 	if x.Controller == "" {
 		x.Controller = model.ControlHuman

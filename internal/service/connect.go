@@ -420,7 +420,10 @@ func (s *Service) makeSession(v model.Session, connName string, local *model.Loc
 	return session.New(session.Params{
 		ID: v.ID, Name: v.Name, ConnectionID: v.ConnectionID, ConnectionName: connName, ShellUser: v.ShellUser, Kind: v.Kind, Cols: v.Cols, Rows: v.Rows, Local: local,
 		Limits: session.Limits{RingBytes: st.OutputBufferBytes, OpOutputBytes: st.OpOutputMaxBytes},
-		Sink:   sink{s: s, local: local}, ActiveGrants: s.activeGrantCount, Restored: restored,
+		Record: func(kind, source string, data []byte) error {
+			return s.store.AppendTerminal(v.ID, kind, source, data)
+		},
+		Sink: sink{s: s, local: local}, ActiveGrants: s.activeGrantCount, Restored: restored,
 	})
 }
 

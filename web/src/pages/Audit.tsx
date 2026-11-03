@@ -16,6 +16,7 @@ const TYPE_LABEL: Record<string, string> = {
   "ssh.connect": "Agent 经 SSH 接入",
   "grant.create": "创建授权", "grant.update": "修改授权", "grant.revoke": "撤销授权", "grant.auth_fail": "令牌验证失败",
   "grant.ticket": "查看授权接入信息", "grant.token_regenerate": "重新生成接入凭证",
+  "session.recording_error": "会话记录保存失败",
   "rule.create": "新增临时放行", "rule.delete": "撤销临时放行", "policy.update": "修改命令策略", "connection_policy.update": "修改连接的白名单",
   "connection.create": "新建连接", "connection.update": "修改连接", "connection.copy": "复制连接", "connection.delete": "删除连接",
   "connection.sync": "ssh_config 同步", "connection.sync_remove": "ssh_config 移除",

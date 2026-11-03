@@ -188,6 +188,7 @@ type Credential struct {
 
 // Session is the client view of a live (or historical) terminal session.
 type Session struct {
+	RecordingError   string       `json:"recording_error,omitempty"`
 	ID               string       `json:"id"`
 	Name             string       `json:"name"`
 	ConnectionID     string       `json:"connection_id,omitempty"`
@@ -373,7 +374,7 @@ type Settings struct {
 	DefaultInteractAction Action `json:"default_interact_action"` // interact requests (exec ops are decided by the command policy)
 	MaxInteractiveSeconds int    `json:"max_interactive_seconds"`
 	AuditRetentionDays    int    `json:"audit_retention_days"`
-	OutputBufferBytes     int    `json:"output_buffer_bytes"` // scrollback shared with rejoining clients
+	OutputBufferBytes     int    `json:"output_buffer_bytes"` // bounded live scrollback, independent of persistent recordings
 	OpOutputMaxBytes      int    `json:"op_output_max_bytes"` // per-op capture cap
 }
 

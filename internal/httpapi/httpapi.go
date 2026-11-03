@@ -84,6 +84,7 @@ func New(svc *service.Service, mcpHandler http.Handler, static fs.FS, logger *sl
 	human.HandleFunc("POST /sessions/{id}/input", a.humanInput)
 	human.HandleFunc("GET /sessions/{id}/ops", a.sessionOps)
 	human.HandleFunc("GET /sessions/{id}/output", a.humanOutput)
+	human.HandleFunc("GET /sessions/{id}/history", a.terminalHistory)
 	human.HandleFunc("GET /sessions/{id}/ws", a.terminalWS)
 	human.HandleFunc("GET /approvals", a.approvals)
 	human.HandleFunc("GET /ops/{id}", a.getOp)

@@ -18,6 +18,49 @@ async function openLocalSession(page: Page, name: string): Promise<string> {
   return page.url().split("/sessions/")[1];
 }
 
+test("historical sessions retain terminal output and raw input with paged read-only replay", async ({ page }) => {
+  const id = await openLocalSession(page, "e2e-history");
+  await expect.poll(async () => (await (await page.request.get(`/api/sessions/${id}`)).json()).integration).toBe("prompt");
+  const command = "printf 'archive-%s\\n' beginning; printf '%0140000d\\n' 0; printf 'archive-%s\\n' finished\r";
+  expect((await page.request.post(`/api/sessions/${id}/input`, { data: { data: command } })).ok()).toBeTruthy();
+  await expect.poll(async () => String((await (await page.request.get(`/api/sessions/${id}/output?strip=1&max=1048576`)).json()).data).includes("archive-finished")).toBe(true);
+  const tailResponse = await page.request.get(`/api/sessions/${id}/history`);
+  expect(tailResponse.headers()["cache-control"]).toContain("no-store");
+  const tail = await tailResponse.json();
+  expect(tail.has_earlier).toBe(true);
+  expect(tail.has_later).toBe(false);
+  expect(tail.records.filter((r: { kind: string }) => r.kind === "output").map((r: { data: string }) => Buffer.from(r.data, "base64").toString()).join("")).toContain("archive-finished");
+  // A bearer grant cannot retrieve the human's raw input archive.
+  const grant = await (await page.request.post("/api/grants", { data: { session_id: id } })).json();
+  expect(await page.evaluate(async ({ id, token }) => (await fetch(`/api/sessions/${id}/history`, { credentials: "omit", headers: { Authorization: `Bearer ${token}` } })).status, { id, token: grant.token })).toBe(401);
+  expect((await page.request.get(`/api/sessions/${id}/history?after=bad`)).status()).toBe(400);
+  expect((await page.request.get(`/api/sessions/${id}/history?before=1&after=0`)).status()).toBe(400);
+  await page.request.post(`/api/sessions/${id}/terminate`);
+  await page.reload();
+  await expect(page.locator(".term-strip")).toContainText("已终止");
+  await page.getByRole("button", { name: "会话记录", exact: true }).click();
+  const dlg = page.getByRole("dialog", { name: "会话记录：e2e-history" });
+  await expect(dlg.getByRole("button", { name: "上一页" })).toBeEnabled();
+  await expect(dlg.locator(".history-terminal .xterm-accessibility-tree")).toContainText("archive-finished");
+  await dlg.getByRole("button", { name: "最早记录" }).click();
+  await expect(dlg.getByRole("button", { name: "上一页" })).toBeDisabled();
+  await expect(dlg.getByRole("button", { name: "下一页" })).toBeEnabled();
+  await dlg.locator("summary").click();
+  await expect(dlg.locator(".history-input pre")).toContainText("printf 'archive-%s");
+  await dlg.getByRole("button", { name: "下一页" }).click();
+  await expect(dlg.getByRole("button", { name: "上一页" })).toBeEnabled();
+  await dlg.getByRole("button", { name: "最新记录" }).click();
+  await expect(dlg.locator(".history-terminal .xterm-accessibility-tree")).toContainText("archive-finished");
+  await shot(page, "terminal-history");
+  await dlg.getByRole("button", { name: "关闭", exact: true }).click();
+  expect((await (await page.request.get(`/api/sessions/${id}`)).json()).state).toBe("terminated");
+  // Loading a different old session must not show this one's data.
+  const other = await openLocalSession(page, "e2e-other-history");
+  const otherHistory = await (await page.request.get(`/api/sessions/${other}/history`)).json();
+  expect(otherHistory.records.map((r: { data: string }) => Buffer.from(r.data, "base64").toString()).join("")).not.toContain("archive-finished");
+  await page.request.post(`/api/sessions/${other}/terminate`);
+});
+
 test("sidebar groups the navigation and every page renders", async ({ page }) => {
   await expect(page.locator(".nav-title")).toHaveText(["工作", "访问控制", "系统"]);
   await expect(page.locator(".nav a .zh")).toHaveText(["会话", "待审批", "授权", "策略", "密钥", "审计", "设置"]);

@@ -9,16 +9,17 @@ browser (xterm)  ──┐                                   ┌── local PTY
 sgsh CLI  ─────────┼─► REST/WS ─► service ─► session ──┤
 ssh client ────────┼─► SSH ingress ─┘  │       │       └── upstream SSH (password / key / MFA in the UI)
 MCP client ────────┘                   │  command policy: shell-policy (allow / ask / deny)
-                                       └─ SQLite: connections (encrypted creds), grants, command policy, op history, audit
+                                       └─ SQLite: connections (encrypted creds), grants, command policy, terminal/op history, audit
 ```
 
 ## What it guarantees (and what it does not)
 
 - **One real session.** Human and agent share the same shell process: working directory, environment, foreground program, scrollback.
+- **Persistent terminal history.** Each session retains its non-sensitive PTY output and raw human/agent input in SQLite, across termination, reconnects and server restarts. Reopening an old session replays recent output without starting a shell; **会话记录** provides paged terminal replay and separate raw input, including keys that the shell did not echo. The live buffer size and audit retention do not delete recordings. Content lost before recording was introduced cannot be recovered.
 - **Single input owner, human first.** Input belongs to either the human or the agent. The human can take over at any moment; taking over cancels the agent's queued and pending commands and rejects new input until control is released.
 - **Two agent modes with different review semantics.** In *command mode* submitted commands follow the grant's execution setting: command policy by default (`allow` / `ask` / `deny`, see below), unconditional execution, or asking for every command. In *interactive mode* the agent gets raw keystrokes for a bounded time; the *entry* is reviewed, individual keystrokes are not, and the UI says so.
 - **Credentials stay in the server.** SSH passwords, private keys, passphrases and MFA prompts are entered in the browser. Agents receive a session token, never the upstream credential, and cannot open other targets. They are not told where an SSH session goes either: the address, jump hosts and proxy are replaced by `<user>@hidden-host` with a note that it is not the real address.
-- **Sensitive mode.** The human (or the agent, subject to confirmation) can enter sensitive mode: agent input is blocked, and terminal output is forwarded only to the human's browser; it is not stored in the scrollback, op output, audit log or server log. The agent only learns "done".
+- **Sensitive mode.** The human (or the agent, subject to confirmation) can enter sensitive mode: agent input is blocked, and terminal output is forwarded only to the human's browser; it is not stored in terminal recordings, the scrollback, op output, audit log or server log. The agent only learns "done".
 - **Same rules on every interface.** CLI, SSH ingress and MCP all call the same service layer; there is no path around policy or control ownership.
 - **Operation ownership.** Agents can inspect, wait for, cancel and read captured output only for operations submitted under their own grant. Observers still share the session's non-sensitive terminal scrollback.
 - **Approvals bind to the request.** An approval executes exactly the recorded command in the recorded session. "Approve temporarily" adds a time-limited allow rule for that exact command text, agent and session, distinct from editing policy.
