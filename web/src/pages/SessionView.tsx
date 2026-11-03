@@ -113,8 +113,8 @@ export function SessionView() {
         <div className="title">
           <Link to="/sessions" className="note">← 会话</Link>
           {editName !== null
-            ? <input type="text" className="name-edit" value={editName} autoFocus onChange={(e) => setEditName(e.target.value)} onBlur={saveName} onKeyDown={(e) => { if (e.key === "Enter") saveName(); if (e.key === "Escape") setEditName(null); }} />
-            : <h1 onClick={() => setEditName(session?.name ?? "")} title="点击重命名">{session?.name ?? id}</h1>}
+            ? <input type="text" className="name-edit" aria-label="会话名称" value={editName} autoFocus onChange={(e) => setEditName(e.target.value)} onBlur={saveName} onKeyDown={(e) => { if (e.key === "Enter") saveName(); if (e.key === "Escape") setEditName(null); }} />
+            : <><h1 onClick={() => setEditName(session?.name ?? "")} title="点击重命名">{session?.name ?? id}</h1><button className="btn sm" aria-label="重命名会话" title="重命名会话" disabled={!session} onClick={() => setEditName(session?.name ?? "")}><span aria-hidden="true">✎</span></button></>}
           <span className="mono note">{session?.target}</span>
           {session && <SessionStateBadge state={session.state} />}
           {session && INTEGRATION_LABEL[session.integration] && (session.state === "running" || session.state === "starting") && (

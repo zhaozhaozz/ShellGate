@@ -124,6 +124,24 @@ test("sessions list folds a session into six columns", async ({ page }) => {
   await shot(page, "sessions-list");
 });
 
+test("session title has a keyboard-accessible rename action", async ({ page }) => {
+  const id = await openLocalSession(page, "e2e-rename");
+  await page.getByRole("button", { name: "重命名会话" }).click();
+  const input = page.getByRole("textbox", { name: "会话名称" });
+  await expect(input).toBeFocused();
+  await input.fill("e2e-renamed");
+  await input.press("Enter");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("e2e-renamed");
+  await page.getByRole("button", { name: "重命名会话" }).click();
+  await input.fill("discard this name");
+  await input.press("Escape");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("e2e-renamed");
+  await page.reload();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("e2e-renamed");
+  await shot(page, "session-rename");
+  await page.request.post(`/api/sessions/${id}/terminate`);
+});
+
 test("keys: rename through the prompt dialog, delete through the confirm dialog", async ({ page }) => {
   await page.goto("/keys");
   await page.getByRole("button", { name: "生成密钥对" }).click();
