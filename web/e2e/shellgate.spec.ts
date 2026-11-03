@@ -136,6 +136,24 @@ test("sessions list folds a session into six columns", async ({ page }) => {
   await shot(page, "sessions-list");
 });
 
+test("connection action creates a new session each time", async ({ page }) => {
+  const created = await page.request.post("/api/connections", { data: { name: "e2e-new-session", kind: "local", local: { shell: "/bin/bash" } } });
+  expect(created.ok()).toBeTruthy();
+  const connection = await created.json();
+  const ids: string[] = [];
+  for (let i = 0; i < 2; i++) {
+    await page.goto("/sessions");
+    const group = page.locator(`[data-item="${connection.id}"]`);
+    await expect(group.getByRole("button", { name: "打开会话", exact: true })).toHaveCount(0);
+    await group.getByRole("button", { name: "新建会话", exact: true }).click();
+    await page.waitForURL(/\/sessions\/ses_/);
+    ids.push(page.url().split("/sessions/")[1]);
+    await expect(page.locator(".term-strip")).toContainText("已连接");
+  }
+  expect(ids[0]).not.toBe(ids[1]);
+  for (const id of ids) await page.request.post(`/api/sessions/${id}/terminate`);
+});
+
 test("session title has a keyboard-accessible rename action", async ({ page }) => {
   const id = await openLocalSession(page, "e2e-rename");
   await page.getByRole("button", { name: "重命名会话" }).click();

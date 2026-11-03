@@ -295,7 +295,7 @@ export function ConnectionDialog({ conn, copyFrom, title: titleOverride, onClose
               {(auth === "password" || keySource === "paste" || synced) && (
                 <div className="field">
                   <label className="inline" style={{ fontWeight: 600 }}><input type="checkbox" checked={save} onChange={(e) => setSave(e.target.checked)} /> 加密保存凭据在本服务内</label>
-                  <span className="hint">不保存时每次打开会话都需要重新输入。凭据永远不会通过 API 返回，也不会交给 Agent。</span>
+                  <span className="hint">不保存时每次新建会话都需要重新输入。凭据永远不会通过 API 返回，也不会交给 Agent。</span>
                 </div>
               )}
               {conn?.has_credential && (

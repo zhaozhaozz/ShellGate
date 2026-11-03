@@ -156,7 +156,7 @@ export function Sessions() {
                   <td className="actions">
                     {c ? (
                       <>
-                        <button className="btn sm" onClick={() => setOpening(c)}>打开会话</button>
+                        <button className="btn sm" onClick={() => setOpening(c)}>新建会话</button>
                         <button className="btn sm" onClick={() => setEditing(c)}>{synced ? "凭据" : "编辑"}</button>
                         <Link className="btn sm" to={`/policy?scope=${encodeURIComponent(c.id)}`} title="这个连接的危险类别、规则文件、白名单和敏感路径">命令策略</Link>
                         <button className="btn sm" onClick={() => setCopying(c)} title="以此连接为模板新建一个可修改的连接">复制</button>
@@ -211,7 +211,7 @@ export function Sessions() {
       {copying && <ConnectionDialog conn={null} copyFrom={copying} onClose={() => setCopying(null)} onSaved={() => { setCopying(null); toast("已复制"); load(); }} />}
       {opening && (
         <ConnectFlow
-          title={`打开会话：${opening.name}`}
+          title={`新建会话：${opening.name}`}
           askCredential={credentialNeeded(opening.kind, opening.ssh?.auth_method, opening.has_credential, opening.ssh?.identity_file, opening.ssh?.key_id)}
           begin={(cred?: Credential) => post<ConnectResult>(`/api/connections/${encodeURIComponent(opening.id)}/sessions`, cred ? { credential: cred } : {})}
           onDone={(s) => { setOpening(null); toast("会话已建立"); nav(`/sessions/${s.id}`); }}
